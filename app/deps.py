@@ -38,6 +38,9 @@ class Services:
         self.bus = Broadcaster()
         self.runs = RunManager(cfg, self.bus, audit=self.audit)
         self.inventory = InventoryService(cfg)
+        # Der Runner braucht das Inventory, um am Ende zu erkennen, ob ein
+        # nicht erreichbarer Host dort als zulaessig markiert ist.
+        self.runs.inventory = self.inventory
         self.playbooks = PlaybookService(cfg)
         self.validator = Validator(cfg)
         self.git = GitRepo(cfg)

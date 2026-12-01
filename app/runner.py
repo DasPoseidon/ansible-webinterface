@@ -40,17 +40,47 @@ ACTIVE_STATES = (QUEUED, RUNNING)
 LOG_TAIL_LINES = 1000
 MAX_TRACKED_TASKS = 4000
 
-# Ansible-Rueckgabecodes
+# Ansible setzt im Rueckgabecode Bits, keine durchnummerierten Codes:
+# 2 = Hosts fehlgeschlagen, 4 = Hosts nicht erreichbar, 8 = Play abgebrochen.
+# Ein Lauf mit beidem endet also mit 6. Empirisch bestaetigt gegen
+# ansible-core; die Konstanten stammen aus dem TaskQueueManager.
+RC_FAILED_HOSTS = 2
+RC_UNREACHABLE_HOSTS = 4
+RC_BREAK_PLAY = 8
+
+RC_FLAGS = (
+    (RC_FAILED_HOSTS, "Hosts fehlgeschlagen"),
+    (RC_UNREACHABLE_HOSTS, "Hosts nicht erreichbar"),
+    (RC_BREAK_PLAY, "Play abgebrochen"),
+)
+
 RC_MEANING = {
     0: "Erfolgreich",
     1: "Allgemeiner Fehler",
-    2: "Mindestens ein Host ist fehlgeschlagen",
-    3: "Mindestens ein Host war nicht erreichbar",
-    4: "Fehler beim Einlesen (Parser)",
     5: "Ungueltige Optionen",
     99: "Durch Benutzer abgebrochen",
     250: "Unerwarteter Fehler in Ansible",
+    255: "Unerwarteter Fehler in Ansible",
 }
+
+
+def describe_rc(rc: Optional[int]) -> Optional[str]:
+    """Uebersetzt den Rueckgabecode von ansible-playbook."""
+    if rc is None:
+        return None
+    if rc < 0:
+        try:
+            name = signal.Signals(-rc).name
+        except ValueError:
+            name = str(-rc)
+        return "Durch Signal %s beendet" % name
+    if rc in RC_MEANING:
+        return RC_MEANING[rc]
+    parts = [label for bit, label in RC_FLAGS if rc & bit]
+    rest = rc & ~(RC_FAILED_HOSTS | RC_UNREACHABLE_HOSTS | RC_BREAK_PLAY)
+    if parts and not rest:
+        return ", ".join(parts)
+    return "Rueckgabecode %d" % rc
 
 
 class RunError(Exception):
@@ -316,6 +346,7 @@ class Run:
         self.argv: List[str] = []
         self.error: Optional[str] = None
         self.planned: Optional[Dict[str, Any]] = None
+        self.tolerated_hosts: List[str] = []
         self.cancel_requested = False
         self.state = RunState()
         self.log_tail: deque = deque(maxlen=LOG_TAIL_LINES)
@@ -358,18 +389,20 @@ class Run:
     # -- Serialisierung ---------------------------------------------------
 
     def rc_meaning(self) -> Optional[str]:
-        if self.rc is None:
-            return None
-        if self.rc < 0:
-            name = signal.Signals(-self.rc).name if -self.rc in [s.value for s in signal.Signals] else str(-self.rc)
-            return "Durch Signal %s beendet" % name
-        return RC_MEANING.get(self.rc, "Rueckgabecode %d" % self.rc)
+        return describe_rc(self.rc)
 
     def meta(self) -> Dict[str, Any]:
         planned_total = (self.planned or {}).get("task_count")
-        counts = {"ok": 0, "changed": 0, "failed": 0, "skipped": 0, "unreachable": 0}
-        for host in self.state.hosts.values():
+        counts = {"ok": 0, "changed": 0, "failed": 0, "skipped": 0, "unreachable": 0,
+                  "tolerated": 0}
+        tolerated = set(self.tolerated_hosts)
+        for name, host in self.state.hosts.items():
             for key, value in host["counts"].items():
+                # Ein Host, der fehlen darf, soll nicht als Fehler zaehlen -
+                # sonst steht bei einem erfolgreichen Lauf "Fehler: 1" in Rot.
+                if key == "unreachable" and name in tolerated:
+                    counts["tolerated"] += value
+                    continue
                 counts[key] = counts.get(key, 0) + value
         failed_hosts = sorted(name for name, host in self.state.hosts.items()
                               if host["state"] in ("failed", "unreachable"))
@@ -388,7 +421,8 @@ class Run:
             "argv": self.argv,
             "planned": self.planned,
             "host_count": len(self.state.hosts),
-            "failed_hosts": failed_hosts,
+            "failed_hosts": [h for h in failed_hosts if h not in self.tolerated_hosts],
+            "tolerated_hosts": list(self.tolerated_hosts),
             "counts": counts,
             "progress": self.state.progress(planned_total),
             "log_lines": self.log_lines,
@@ -436,6 +470,7 @@ class Run:
         run.planned = meta.get("planned")
         run.error = meta.get("error") or run.error
         run.log_lines = meta.get("log_lines") or 0
+        run.tolerated_hosts = meta.get("tolerated_hosts") or []
         run.log_truncated = bool(meta.get("log_truncated"))
         run.loaded_from_disk = True
         return run
@@ -480,6 +515,7 @@ class RunManager:
         self.cfg = cfg
         self.bus = bus
         self.audit = audit
+        self.inventory = None          # wird beim Start gesetzt (Services)
         self.runs: Dict[str, Run] = {}
         self._queue: "asyncio.Queue[str]" = asyncio.Queue()
         self._workers: List[asyncio.Task] = []
@@ -838,6 +874,7 @@ class RunManager:
             run.status = SUCCESS
         else:
             run.status = FAILED
+            await self._tolerate_optional_hosts(run)
         run.finished_at = time.time()
         run._process = None
         self._close_log(run)
@@ -850,6 +887,40 @@ class RunManager:
             self.audit.write(run.request.user, "run.finish", run.request.playbook,
                              ok=(run.status == SUCCESS),
                              detail={"run_id": run.id, "status": run.status, "rc": run.rc})
+
+    async def _tolerate_optional_hosts(self, run: Run) -> None:
+        """Laesst einen Lauf gelten, wenn nur erlaubte Hosts fehlten.
+
+        Gemeint ist der Fall, dass ein Geraet planmaessig mal aus ist: ein
+        Notebook, ein Standort mit wackliger Leitung. Nicht gemeint ist ein
+        Host, der zwar antwortet, dessen Task aber scheitert - das bleibt
+        ein Fehler.
+        """
+        if self.inventory is None or run.rc is None or run.rc <= 0:
+            return
+        # Nur wenn ausschliesslich das Unerreichbar-Bit gesetzt ist. Ein Lauf
+        # mit zusaetzlichen Fehlern (rc 6) bleibt damit fehlgeschlagen.
+        if run.rc & ~RC_UNREACHABLE_HOSTS:
+            return
+        unreachable = {name for name, host in run.state.hosts.items()
+                       if host["state"] == "unreachable"}
+        failed = {name for name, host in run.state.hosts.items()
+                  if host["state"] == "failed"}
+        if failed or not unreachable:
+            return
+        try:
+            optional = await self.inventory.optional_hosts()
+        except Exception:                                   # pragma: no cover
+            return
+        if not unreachable <= optional:
+            return
+        run.tolerated_hosts = sorted(unreachable)
+        run.status = SUCCESS
+        run.state.notices.append(
+            "Nicht erreichbar, aber optional: %s" % ", ".join(run.tolerated_hosts))
+        self._append_log(run, "", notice=(
+            "*** Nicht erreichbar, aber optional (%s) - Lauf gilt als erfolgreich: %s ***"
+            % (self.cfg.optional_host_var, ", ".join(run.tolerated_hosts))))
 
     async def _pump_stdout(self, run: Run, process: asyncio.subprocess.Process) -> None:
         assert process.stdout is not None

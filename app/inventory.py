@@ -204,6 +204,32 @@ class InventoryService:
         })
         return result
 
+    @staticmethod
+    def _is_true(value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        return str(value).strip().lower() in ("true", "yes", "y", "on", "1", "ja")
+
+    async def optional_hosts(self) -> set:
+        """Hosts, die laut Inventory fehlen duerfen.
+
+        Ausgewertet wird die in run.optional_host_var genannte Host-Variable.
+        Sie wirkt wie jede andere Variable, laesst sich also auch fuer eine
+        ganze Gruppe in group_vars setzen.
+        """
+        name = self.cfg.optional_host_var
+        data = await self.get()
+        if not data.get("ok"):
+            return set()
+        found = set()
+        for host in data.get("hosts") or []:
+            variables = host.get("vars") or {}
+            if name in variables and self._is_true(variables[name]):
+                found.add(host["name"])
+        return found
+
     # -- Hilfen fuer die Oberflaeche --------------------------------------
 
     async def resolve_limit(self, limit: str) -> Dict[str, Any]:

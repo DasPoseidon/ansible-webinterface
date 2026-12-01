@@ -261,6 +261,13 @@ Der Kern. Während ein Playbook läuft:
 * **Protokoll** – die unveränderte Ausgabe von Ansible samt Farben, mit Suche,
   Filter auf Auffälligkeiten und Mitlaufen beim Scrollen.
 
+Die Schritte lassen sich zwischen **Matrix** und **Liste** umschalten. Die
+Matrix zeigt eine Zeile pro Host und eine Spalte pro Schritt – auf einen Blick,
+wer wo steht und wo es hakt. Leere Zellen heißen: dieser Schritt betrifft den
+Host nicht (etwa weil er zu einem anderen Play gehört). Klick auf Zelle oder
+Spaltenkopf öffnet die Details; die Nummern sind darunter aufgeschlüsselt. Die
+Wahl wird im Browser gemerkt.
+
 Die Übertragung läuft über eine WebSocket-Verbindung; bricht sie ab, verbindet
 sich die Seite von selbst neu und holt den verpassten Stand nach. Ein Lauf
 lässt sich abbrechen – Ansible bekommt zuerst ein SIGINT und räumt selbst auf,
@@ -270,6 +277,28 @@ Die Daten dafür liefert ein mitgeliefertes Callback-Plugin
 (`callback_plugins/ansible_web_events.py`) vom Typ *notification*. Es ersetzt
 die normale Ausgabe nicht, sondern schreibt zusätzlich strukturierte Ereignisse
 mit. Bereits in der `ansible.cfg` aktivierte Callbacks bleiben aktiv.
+
+### Hosts, die fehlen dürfen
+
+Manche Geräte sind planmäßig nicht immer an – ein Notebook, eine Außenstelle
+mit wackliger Leitung. Damit ein nächtlicher Lauf deshalb nicht jedes Mal als
+fehlgeschlagen gilt, markiert man sie im Inventory:
+
+```yaml
+all:
+  children:
+    aussenstellen:
+      hosts:
+        notebook01:
+          aw_optional: true
+```
+
+Das wirkt wie jede andere Host-Variable, geht also auch für eine ganze Gruppe
+über `group_vars/aussenstellen.yaml`. Ist ein so markierter Host nicht
+erreichbar, gilt der Lauf als erfolgreich, der Cron-Client endet mit 0, und in
+der Übersicht steht der Host als „optional". **Nur die Unerreichbarkeit wird
+toleriert:** antwortet der Host, aber ein Task schlägt fehl, bleibt das ein
+Fehler. Der Name der Variable lässt sich über `run.optional_host_var` ändern.
 
 ### Playbooks & Inventory
 

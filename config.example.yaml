@@ -123,6 +123,14 @@ run:
   # --vault-password-file mitgegeben.
   vault_password_file: null
 
+  # Host-Variable fuer Hosts, die fehlen duerfen (Notebooks, Aussenstellen
+  # mit wackliger Leitung). Ist ein so markierter Host nicht erreichbar,
+  # gilt der Lauf trotzdem als erfolgreich - auch fuer den Cron-Client.
+  # Schlaegt auf so einem Host dagegen ein Task fehl, bleibt das ein Fehler.
+  # Im Inventory:   notebook01: { aw_optional: true }
+  # oder fuer eine ganze Gruppe in group_vars/<gruppe>.yaml.
+  optional_host_var: aw_optional
+
   # Zusaetzliche Umgebungsvariablen fuer jeden Lauf.
   extra_env: {}
   #  ANSIBLE_HOST_KEY_CHECKING: "False"

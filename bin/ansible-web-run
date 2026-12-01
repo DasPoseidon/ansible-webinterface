@@ -218,9 +218,17 @@ def run_via_api(client: dict, args: argparse.Namespace, payload: dict) -> int:
             rc = meta.get("rc")
             log("Lauf %s beendet: %s (rc=%s)" % (run_id, meta.get("status"), rc),
                 quiet=args.quiet)
-            if isinstance(rc, int) and rc >= 0:
+            # Massgeblich ist der Status des Dienstes, nicht Ansibles rc: ein
+            # Lauf, bei dem nur optionale Hosts fehlten, endet mit rc 4, gilt
+            # aber als erfolgreich - und soll Cron dann auch keinen Fehler melden.
+            if meta.get("status") == "success":
+                if meta.get("tolerated_hosts"):
+                    log("Nicht erreichbar, aber optional: %s"
+                        % ", ".join(meta["tolerated_hosts"]), quiet=args.quiet)
+                return 0
+            if isinstance(rc, int) and rc > 0:
                 return rc
-            return 0 if meta.get("status") == "success" else 1
+            return 1
         time.sleep(2)
     log("Lauf laeuft noch - der Client wartet nicht laenger", quiet=args.quiet)
     return 0

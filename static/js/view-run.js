@@ -155,6 +155,12 @@
                     notices: [], current_task: null, progress: {} };
       let lines = [];
       let selectedTask = null;
+      let taskView = "matrix";
+      let bottom = null;   // Untere Zeile: nebeneinander (Liste) oder untereinander (Matrix)
+      try {
+        const stored = localStorage.getItem("aw.taskView");
+        if (stored === "liste" || stored === "matrix") taskView = stored;
+      } catch (err) { /* ohne gemerkte Auswahl eben die Matrix */ }
       let socket = null;
       let dirty = false;
       let renderTimer = null;
@@ -171,6 +177,18 @@
       const hostsCount = h("span", { class: "faint small" });
       const tasksHost = h("div", { class: "tasks" });
       const tasksWrap = h("div", { class: "list-scroll" }, tasksHost);
+      const viewToggle = h("div", { class: "seg" },
+        ...[["matrix", "Matrix"], ["liste", "Liste"]].map(([value, label]) =>
+          h("button", { class: "small" + (taskView === value ? " on" : ""),
+            onclick: () => {
+              taskView = value;
+              try { localStorage.setItem("aw.taskView", value); } catch (err) { /* egal */ }
+              if (bottom) bottom.className = "run-bottom " + (value === "matrix" ? "stack" : "split wide-left");
+              for (const button of viewToggle.children) {
+                button.classList.toggle("on", button.textContent === label);
+              }
+              renderTasks();
+            } }, label)));
 
       /* Protokoll */
       const consoleNode = h("div", { class: "console" });
@@ -308,7 +326,11 @@
           h("div", { class: "stat" }, h("div", { class: "k", text: "Fehler" }),
             h("div", { class: "v" },
               h("span", { class: (counts.failed || counts.unreachable) ? "c-failed" : "",
-                          text: String((counts.failed || 0) + (counts.unreachable || 0)) }))));
+                          text: String((counts.failed || 0) + (counts.unreachable || 0)) }),
+              counts.tolerated
+                ? h("small", { title: "Nicht erreichbar, im Inventory aber als optional markiert",
+                               text: " + " + counts.tolerated + " optional" })
+                : null)));
 
         const notices = (state.notices || []).concat(meta.error ? [meta.error] : []);
         AW.clear(noticeHost);
@@ -337,18 +359,28 @@
               : "Noch keine Hostmeldungen – Ansible startet gerade." }));
           return;
         }
+        const tolerated = new Set((meta && meta.tolerated_hosts) || []);
         for (const name of names) {
           const host = state.hosts[name];
           const counts = host.counts || {};
+          const isTolerated = tolerated.has(name);
           const dotClass = host.state === "laeuft" ? "s-running"
-            : host.state === "failed" ? "s-failed"
-            : host.state === "unreachable" ? "s-unreachable"
+            : (host.state === "failed" && !isTolerated) ? "s-failed"
+            : (host.state === "unreachable" && !isTolerated) ? "s-unreachable"
+            : isTolerated ? "s-skipped"
             : (host.state === "fertig" || host.state === "bereit") ? "s-ok" : "s-waiting";
-          hostsHost.appendChild(h("div", { class: "host " + host.state },
+          hostsHost.appendChild(h("div", { class: "host " + host.state +
+                                                  (isTolerated ? " optional-unreachable" : "") },
             h("div", { class: "host-top" },
               h("span", { class: "state-dot " + dotClass +
                                  (host.state === "laeuft" ? " pulse" : "") }),
               h("span", { class: "host-name", title: name, text: name }),
+              isTolerated
+                ? h("span", { class: "badge plain tiny",
+                              title: "Nicht erreichbar – im Inventory als optional markiert, " +
+                                     "zählt daher nicht als Fehler",
+                              text: "optional" })
+                : null,
               h("span", { class: "tiny faint", text: HOST_STATE_LABELS[host.state] || host.state })),
             h("div", { class: "host-task", title: host.current_task_name || "",
               text: host.current_task_name
@@ -361,7 +393,8 @@
               counts.failed ? h("span", { class: "c-failed" }, "fehl. ", h("b", { text: String(counts.failed) })) : null,
               counts.unreachable ? h("span", { class: "c-unreachable" }, "unerr. ", h("b", { text: String(counts.unreachable) })) : null,
               counts.skipped ? h("span", { class: "c-skipped" }, "übersp. ", h("b", { text: String(counts.skipped) })) : null),
-            host.last_error ? h("div", { class: "host-err", title: host.last_error,
+            host.last_error ? h("div", { class: isTolerated ? "host-err faint" : "host-err",
+                                         title: host.last_error,
                                          text: host.last_error }) : null));
         }
       }
@@ -369,6 +402,9 @@
       /* -- Schritte ----------------------------------------------------- */
 
       function renderTasks() {
+        if (taskView === "matrix") { renderMatrix(); return; }
+        tasksWrap.className = "list-scroll";
+        AW.mount(tasksWrap, tasksHost);
         const scroll = tasksWrap.scrollTop;
         AW.clear(tasksHost);
         if (!state.task_order.length) {
@@ -393,6 +429,116 @@
           if (!seen.has(uuid)) tasksHost.appendChild(taskRow(state.tasks[uuid]));
         }
         tasksWrap.scrollTop = scroll;
+      }
+
+      /* Reihenfolge der Schritte, mit Markierung wo ein Play beginnt. */
+      function orderedTasks() {
+        const out = [];
+        const seen = new Set();
+        for (const play of state.plays) {
+          let first = true;
+          for (const uuid of play.tasks) {
+            const task = state.tasks[uuid];
+            if (!task) continue;
+            seen.add(uuid);
+            out.push({ task, play, playStart: first });
+            first = false;
+          }
+        }
+        for (const uuid of state.task_order) {
+          if (!seen.has(uuid) && state.tasks[uuid]) {
+            out.push({ task: state.tasks[uuid], play: null, playStart: false });
+          }
+        }
+        return out;
+      }
+
+      const MARK_LABELS = {
+        "m-ok": "ok", "m-changed": "geändert", "m-failed": "fehlgeschlagen",
+        "m-unreachable": "nicht erreichbar", "m-skipped": "übersprungen",
+        "m-ignored": "Fehler, ignoriert", "m-running": "läuft",
+        "m-none": "nicht ausgeführt",
+      };
+
+      function cellMark(task, hostName) {
+        const result = (task.results || {})[hostName];
+        if (result) {
+          const cls = result.status === "failed" ? (result.ignored ? "m-ignored" : "m-failed")
+            : result.status === "unreachable" ? "m-unreachable"
+            : result.status === "changed" ? "m-changed"
+            : result.status === "skipped" ? "m-skipped" : "m-ok";
+          const extra = result.duration !== null && result.duration !== undefined
+            ? " · " + AW.fmtDuration(result.duration) : "";
+          return { cls, title: MARK_LABELS[cls] + extra + (result.msg ? " · " + result.msg.slice(0, 80) : "") };
+        }
+        if ((task.running || []).includes(hostName)) return { cls: "m-running", title: "läuft gerade" };
+        return { cls: "m-none", title: "für diesen Host nicht ausgeführt" };
+      }
+
+      function renderMatrix() {
+        tasksWrap.className = "";
+        const entries = orderedTasks();
+        const hosts = Object.keys(state.hosts).sort();
+        if (!entries.length || !hosts.length) {
+          AW.mount(tasksWrap, AW.emptyState(
+            meta && meta.status === "queued"
+              ? "Der Lauf wartet noch auf einen freien Platz."
+              : "Noch keine Schritte."));
+          return;
+        }
+        const tolerated = new Set((meta && meta.tolerated_hosts) || []);
+
+        const headCells = [h("th", { class: "host-col", text: "Host" })];
+        for (const entry of entries) {
+          const counts = entry.task.counts || {};
+          headCells.push(h("th", {
+            class: (counts.failed ? "has-failed " : "") + (entry.playStart ? "play-start" : ""),
+            title: (entry.play ? entry.play.name + " · " : "") + entry.task.name,
+            onclick: () => showTask(entry.task.uuid),
+          }, String(entry.task.order + 1)));
+        }
+
+        const rows = [];
+        for (const name of hosts) {
+          const host = state.hosts[name];
+          const cells = [h("td", { class: "host-col", title: name },
+            name,
+            tolerated.has(name)
+              ? h("span", { class: "matrix-host-state faint",
+                            title: "Im Inventory als optional markiert – Unerreichbarkeit ist kein Fehler",
+                            text: "opt" })
+              : (host.state === "laeuft"
+                  ? h("span", { class: "matrix-host-state", text: "▶" })
+                  : null))];
+          for (const entry of entries) {
+            const mark = cellMark(entry.task, name);
+            cells.push(h("td", {
+              class: "cell" + (entry.playStart ? " play-start" : ""),
+              title: name + " · " + entry.task.name + ": " + mark.title,
+              onclick: () => showTask(entry.task.uuid),
+            }, h("span", { class: "mark " + mark.cls })));
+          }
+          rows.push(h("tr", {}, cells));
+        }
+
+        const legend = h("div", { class: "matrix-legend" },
+          ...entries.map((entry) => h("div", {
+            title: entry.task.name,
+            onclick: () => showTask(entry.task.uuid),
+          },
+            h("span", { class: "n", text: (entry.task.order + 1) + "." }),
+            h("span", { class: "t", text: entry.task.name }))));
+
+        const key = h("div", { class: "matrix-key" },
+          ...["m-ok", "m-changed", "m-failed", "m-ignored", "m-unreachable", "m-skipped", "m-none"]
+            .map((cls) => h("span", {}, h("span", { class: "mark " + cls }), MARK_LABELS[cls])));
+
+        AW.mount(tasksWrap,
+          h("div", { class: "matrix-wrap" },
+            h("table", { class: "matrix" },
+              h("thead", {}, h("tr", {}, headCells)),
+              h("tbody", {}, rows))),
+          key, legend);
       }
 
       function taskRow(task) {
@@ -588,11 +734,12 @@
           h("div", { class: "card-head" }, icon("server", 14), h("h2", { text: "Hosts" }),
             h("div", { class: "grow" }), hostsCount),
           h("div", { class: "card-body" }, hostsHost)),
-        h("div", { class: "split wide-left" },
+        bottom = h("div", { class: "run-bottom " + (taskView === "matrix" ? "stack" : "split wide-left") },
           h("div", { class: "card pad-0" },
             h("div", { class: "card-head" }, icon("list", 14), h("h2", { text: "Schritte" }),
               h("div", { class: "grow" }),
-              h("span", { class: "tiny faint", text: "Schritt anklicken für Details" })),
+              viewToggle,
+              h("span", { class: "tiny faint hide-xs", text: "anklicken für Details" })),
             tasksWrap),
           h("div", { class: "card pad-0" },
             h("div", { class: "card-head" }, icon("terminal", 14), h("h2", { text: "Protokoll" }),

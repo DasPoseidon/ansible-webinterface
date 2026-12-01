@@ -115,9 +115,23 @@
           }
         }
 
+        // Playbooks je Ordner als eigener Abschnitt
+        const byDir = new Map();
+        for (const entry of playbooks) {
+          const cut = entry.path.lastIndexOf("/");
+          const dir = cut >= 0 ? entry.path.slice(0, cut) : "";
+          entry.label = entry.path.slice(cut + 1);
+          if (!byDir.has(dir)) byDir.set(dir, []);
+          byDir.get(dir).push(entry);
+        }
+        const playbookGroups = Array.from(byDir.keys())
+          .sort((a, b) => a === "" ? -1 : b === "" ? 1 : a.localeCompare(b))
+          .map((dir) => ({ label: dir ? "Playbooks · " + dir : "Playbooks",
+                           icon: dir ? "folder" : "file", entries: byDir.get(dir) }));
+
         groups = [
           { label: "Inventory", icon: "server", entries: inventoryEntries },
-          { label: "Playbooks", icon: "file", entries: playbooks },
+          ...playbookGroups,
           { label: "Variablen", icon: "list", entries: varEntries },
           { label: "Konfiguration", icon: "settings", entries: configEntries },
         ].filter((group) => group.entries.length);

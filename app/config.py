@@ -66,6 +66,8 @@ DEFAULTS: Dict[str, Any] = {
         "default_forks": None,
         "vault_password_file": None,
         "extra_env": {},
+        # Host-Variable, mit der ein Host als optional markiert wird.
+        "optional_host_var": "aw_optional",
         "force_color": True,
         "max_log_bytes": 50 * 1024 * 1024,
         "list_tasks_timeout": 60,
@@ -169,6 +171,10 @@ class Config:
     @property
     def server(self) -> Dict[str, Any]:
         return self.raw["server"]
+
+    @property
+    def optional_host_var(self) -> str:
+        return str(self.raw["run"].get("optional_host_var") or "aw_optional")
 
     @property
     def tls_cfg(self) -> Dict[str, Any]:

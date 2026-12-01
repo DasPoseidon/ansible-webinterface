@@ -10,6 +10,7 @@
     async mount(container, route) {
       const params = route.params || {};
       let playbooks = [];
+      const collapsed = new Set();   // zugeklappte Ordner in der Playbook-Liste
       let discovery = {};
       let inventory = null;
       let selectedPlaybook = params.playbook || "";
@@ -59,17 +60,53 @@
             : AW.emptyState("Es wurde kein Playbook gefunden.", noPlaybooksHint()));
           return;
         }
+        // Nach Ordnern gruppieren: oben das Ansible-Verzeichnis selbst,
+        // darunter je Unterordner ein Abschnitt. Gibt es nur das
+        // Hauptverzeichnis, bleibt die Liste ohne Zwischenueberschriften.
+        const groups = new Map();
         for (const item of visible) {
+          const cut = item.path.lastIndexOf("/");
+          const dir = cut >= 0 ? item.path.slice(0, cut) : "";
+          if (!groups.has(dir)) groups.set(dir, []);
+          groups.get(dir).push(item);
+        }
+        const dirs = Array.from(groups.keys()).sort((a, b) =>
+          a === "" ? -1 : b === "" ? 1 : a.localeCompare(b));
+        const withHeads = dirs.length > 1 || (dirs.length === 1 && dirs[0] !== "");
+        for (const dir of dirs) {
+          const items = groups.get(dir);
+          const open = needle || !collapsed.has(dir);
+          if (withHeads) {
+            playbookList.appendChild(h("button", {
+              class: "play-head", style: { width: "100%", border: "0", cursor: "pointer",
+                                           borderRadius: "0", textAlign: "left" },
+              title: open ? "zuklappen" : "aufklappen",
+              onclick: () => {
+                if (collapsed.has(dir)) collapsed.delete(dir); else collapsed.add(dir);
+                renderPlaybooks();
+              },
+            },
+              icon(open ? "chevronD" : "chevronR", 12), icon("folder", 13),
+              h("span", { class: dir ? "mono" : "", text: dir || "Hauptverzeichnis" }),
+              h("div", { class: "grow" }),
+              h("span", { class: "tiny faint", text: String(items.length) })));
+          }
+          if (!open) continue;
+          for (const item of items) {
+          const fileName = item.path.slice(item.path.lastIndexOf("/") + 1);
           playbookList.appendChild(h("button", {
             class: "list-item" + (item.path === selectedPlaybook ? " on" : ""),
+            style: withHeads ? { paddingLeft: "22px" } : null,
+            title: item.path,
             onclick: () => selectPlaybook(item.path),
           },
             h("div", { class: "grow" },
-              h("div", { class: "t", text: item.path }),
+              h("div", { class: "t", text: fileName }),
               h("div", { class: "s", text: item.valid
                 ? (item.play_count + " Play(s) · " + item.task_count + " Schritte · " + item.name)
                 : "fehlerhaft: " + (item.error || "") })),
             item.valid ? null : h("span", { class: "badge failed tiny", text: "YAML-Fehler" })));
+          }
         }
       }
 

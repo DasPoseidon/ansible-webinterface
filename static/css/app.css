@@ -518,3 +518,85 @@ details.box > div { padding: 10px 12px; border-top: 1px solid var(--border-soft)
   th, td { padding: 8px 9px; }
   .hide-xs { display: none !important; }
 }
+
+/* -- Hosts, die fehlen duerfen ---------------------------------------- */
+
+.host.optional-unreachable {
+  border-left-color: var(--skip);
+  opacity: .78;
+}
+
+/* -- Matrix: Hosts als Zeilen, Schritte als Spalten -------------------- */
+
+.matrix-wrap { overflow: auto; max-height: 70vh; }
+
+/* Nur so breit wie noetig: bei wenigen Schritten soll die Host-Spalte nicht
+   den ganzen Rest schlucken. */
+table.matrix { border-collapse: separate; border-spacing: 0; width: auto; }
+
+table.matrix th, table.matrix td {
+  border-bottom: 1px solid var(--border-soft);
+  padding: 0;
+}
+
+table.matrix thead th {
+  position: sticky; top: 0; z-index: 3;
+  background: var(--panel-2); border-bottom: 1px solid var(--border);
+  font-size: 10.5px; font-weight: 600; color: var(--text-faint);
+  text-align: center; padding: 6px 0; min-width: 30px; width: 30px;
+  cursor: pointer; text-transform: none; letter-spacing: 0;
+}
+table.matrix thead th:hover { color: var(--text); background: var(--panel-3); }
+table.matrix thead th.has-failed { color: #ff9c95; }
+table.matrix thead th.play-start { border-left: 2px solid var(--border); }
+
+table.matrix th.host-col, table.matrix td.host-col {
+  position: sticky; left: 0; z-index: 2;
+  background: var(--panel); text-align: left;
+  padding: 5px 12px 5px 10px; min-width: 190px; width: 190px;
+  border-right: 1px solid var(--border);
+  font-family: var(--mono); font-size: 12px; font-weight: 400;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+table.matrix thead th.host-col { z-index: 4; background: var(--panel-2); }
+table.matrix tbody tr:hover td { background: var(--panel-2); }
+table.matrix tbody tr:hover td.host-col { background: var(--panel-3); }
+
+table.matrix td.cell {
+  text-align: center; cursor: pointer; height: 26px;
+  min-width: 34px; width: 34px;
+}
+table.matrix td.cell.play-start { border-left: 2px solid var(--border); }
+table.matrix td.cell:hover { background: var(--panel-3); }
+
+.mark {
+  display: inline-block; width: 11px; height: 11px; border-radius: 3px;
+  vertical-align: middle;
+}
+.mark.m-ok { background: var(--ok); }
+.mark.m-changed { background: var(--changed); }
+.mark.m-failed { background: var(--fail); }
+.mark.m-unreachable { background: var(--unreachable); }
+.mark.m-skipped { background: var(--skip); opacity: .5; }
+.mark.m-ignored { background: var(--changed); opacity: .55; }
+.mark.m-running { background: var(--accent); border-radius: 50%; }
+.mark.m-none { background: var(--border-soft); width: 5px; height: 5px; border-radius: 50%; }
+
+.matrix-host-state { float: right; margin-left: 8px; font-size: 10.5px; }
+
+.matrix-legend {
+  display: grid; gap: 2px 18px; padding: 10px 12px;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  border-top: 1px solid var(--border-soft); font-size: 11.5px;
+}
+.matrix-legend > div { display: flex; gap: 7px; min-width: 0; cursor: pointer; }
+.matrix-legend > div:hover { color: var(--accent); }
+.matrix-legend .n { color: var(--text-faint); font-family: var(--mono); min-width: 20px; text-align: right; }
+.matrix-legend .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.matrix-key { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 12px; font-size: 11.5px; color: var(--text-dim); }
+.matrix-key span { display: inline-flex; align-items: center; gap: 5px; }
+
+/* Untere Zeile der Laufansicht: Matrix braucht die volle Breite */
+.run-bottom.stack { display: grid; gap: 16px; grid-template-columns: 1fr; }
+.run-bottom.stack .console { --console-h: 380px; }
