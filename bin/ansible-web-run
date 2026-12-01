@@ -34,6 +34,29 @@ DEFAULT_CLIENT_FILES = [
 ]
 
 
+def _version_label() -> str:
+    """Version aus der Anwendung neben diesem Programm, ohne sie zu importieren."""
+    base = Path(__file__).resolve().parent.parent
+    label = "Ansible-Webinterface"
+    try:
+        text = (base / "app" / "version.py").read_text(encoding="utf-8")
+        import re as _re
+        found = _re.search(r'__version__\s*=\s*"([^"]+)"', text)
+        if found:
+            label += " v" + found.group(1)
+    except OSError:
+        pass
+    try:
+        head = subprocess.run(["git", "-C", str(base), "-c", "safe.directory=%s" % base,
+                               "rev-parse", "--short", "HEAD"],
+                              capture_output=True, text=True, timeout=10)
+        if head.returncode == 0 and head.stdout.strip():
+            label += " " + head.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return label
+
+
 def log(message: str, *, quiet: bool = False) -> None:
     if not quiet:
         sys.stdout.write("%s %s\n" % (time.strftime("[%Y-%m-%d %H:%M:%S]"), message))
@@ -342,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-fallback", action="store_true",
                         help="Nicht ersatzweise ansible-playbook direkt aufrufen")
     parser.add_argument("--quiet", "-q", action="store_true", help="Keine Ausgabe")
+    parser.add_argument("--version", action="version", version=_version_label(),
+                        help="Laufenden Stand anzeigen")
     args = parser.parse_args(argv)
 
     client = load_client(find_client_file(args.client_file))

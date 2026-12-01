@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from .auth import ROLES, AuthError, Principal
 from .deps import client_ip, get_services, require
+from .version import build_info
 
 router = APIRouter(prefix="/api", tags=["Verwaltung"])
 
@@ -43,6 +44,7 @@ async def status_overview(found: Principal = Depends(require("system.view"))) ->
     except Exception as exc:                                  # pragma: no cover
         git_info = {"repo": False, "error": str(exc)}
     return {
+        "version": build_info(),
         "config": cfg.to_public_dict(),
         "problems": cfg.validate(),
         "config_file": str(cfg.source) if cfg.source else None,

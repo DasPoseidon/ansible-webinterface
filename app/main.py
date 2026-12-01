@@ -15,12 +15,13 @@ from fastapi.staticfiles import StaticFiles
 from .config import ConfigError, load_config
 from .deps import Services, get_services, set_services
 from .tls import ensure_certificate
+from .version import build_info, short_label
 from . import routes_admin, routes_auth, routes_cron, routes_files, routes_runs
 
 logger = logging.getLogger("ansible-web")
 
 BANNER = """
-Ansible-Webinterface
+Ansible-Webinterface %s
   Ansible-Verzeichnis : %s
   Inventory           : %s
   Daten-/Konfigordner : %s
@@ -36,8 +37,8 @@ async def lifespan(app: FastAPI):
     services = Services(cfg)
     set_services(services)
 
-    logger.info(BANNER, cfg.ansible_dir, cfg.inventory, cfg.data_dir, cfg.state_dir,
-                cfg.base_url)
+    logger.info(BANNER, short_label(), cfg.ansible_dir, cfg.inventory, cfg.data_dir,
+                cfg.state_dir, cfg.base_url)
     services.tls_info = ensure_certificate(cfg) if cfg.tls_enabled else {"enabled": False}
     if cfg.tls_enabled and not services.tls_info.get("error"):
         logger.info("TLS aktiv. Fingerabdruck des Zertifikats (SHA-256):")
@@ -144,6 +145,7 @@ def main() -> None:
         print("Fingerabdruck (SHA-256): %s" % (info.get("fingerprint_sha256") or "unbekannt"))
         print("Beim ersten Aufruf warnt der Browser vor dem unbekannten Zertifikat.\n"
               "Zum Gegenpruefen den Fingerabdruck oben mit dem im Browser vergleichen.")
+    print("Ansible-Webinterface %s" % short_label())
     print("Erreichbar unter: %s" % cfg.base_url)
 
     uvicorn.run("app.main:app", host=str(cfg.server["host"]), port=int(cfg.server["port"]),

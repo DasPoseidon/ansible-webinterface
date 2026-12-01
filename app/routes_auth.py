@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from .auth import (CSRF_COOKIE, ROLE_LABELS, ROLES, SESSION_COOKIE, AuthError,
                    Principal, verify_password)
 from .deps import client_ip, get_services, principal
+from .version import build_info
 
 router = APIRouter(prefix="/api", tags=["Anmeldung"])
 
@@ -47,11 +48,17 @@ async def me(request: Request) -> Dict[str, Any]:
     services = get_services()
     from .deps import _principal_from_request
     found = _principal_from_request(request)
+    version = build_info()
     payload: Dict[str, Any] = {
         "authenticated": found is not None,
         "needs_setup": not services.auth.has_users(),
         "config": services.cfg.to_public_dict(),
         "roles": [{"name": name, "label": ROLE_LABELS[name]} for name in ROLES],
+        "version": {
+            "version": version["version"],
+            "commit_short": version["commit_short"],
+            "modified": version["modified"],
+        },
     }
     if found is not None:
         payload["user"] = found.to_public()

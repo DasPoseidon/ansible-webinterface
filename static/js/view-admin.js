@@ -52,7 +52,9 @@
         const config = status.config || {};
         const git = status.git || {};
         const runs = status.runs || {};
+        const version = status.version || {};
         AW.mount(panel,
+          versionCard(version),
           status.problems.length
             ? h("div", { class: "notice error" },
                 h("strong", { text: "Die Konfiguration passt nicht zur Umgebung" }),
@@ -94,6 +96,45 @@
                 h("dt", { text: "Gespeichert" }), h("dd", { text: String(runs.total || 0) }),
                 h("dt", { text: "Gleichzeitig erlaubt" }), h("dd", { text: String(runs.max_concurrent) }),
                 h("dt", { text: "Aufbewahrt" }), h("dd", { text: runs.keep + " Läufe" })))));
+      }
+
+      function versionCard(version) {
+        const rows = [
+          h("dt", { text: "Version" }), h("dd", { text: "v" + (version.version || "?") }),
+        ];
+        if (version.from_git) {
+          rows.push(h("dt", { text: "Commit" }),
+            h("dd", {}, version.commit_url
+              ? h("a", { href: version.commit_url, target: "_blank", rel: "noreferrer noopener",
+                         text: version.commit_short })
+              : h("span", { text: version.commit_short || "–" }),
+              version.branch ? h("span", { class: "faint", text: "  auf " + version.branch }) : null));
+          if (version.commit_date) {
+            rows.push(h("dt", { text: "Vom" }),
+              h("dd", { text: version.commit_date.replace("T", " ").slice(0, 16) }));
+          }
+          if (version.subject) {
+            rows.push(h("dt", { text: "Zuletzt" }),
+              h("dd", { class: "wrap-any", text: version.subject }));
+          }
+        }
+        rows.push(h("dt", { text: "Verzeichnis" }),
+                  h("dd", { text: version.directory || "–" }));
+        return h("div", { class: "card mb" },
+          h("h2", { class: "mb" }, icon("branch", 14), " Laufender Stand"),
+          h("dl", { class: "kv" }, rows),
+          version.modified
+            ? h("div", { class: "notice warn small mt", text:
+                "Verfolgte Dateien wurden seit diesem Commit lokal geändert. Ein " +
+                "git pull kann dadurch stehenbleiben." })
+            : null,
+          !version.from_git
+            ? h("div", { class: "notice small mt", text:
+                "Die Installation ist kein Git-Klon – die genaue Kennung lässt sich " +
+                "nicht ermitteln. Nur die Versionsnummer ist bekannt." })
+            : h("div", { class: "hint mt", text:
+                "Ob es etwas Neueres gibt, zeigt auf dem Controller: git -C " +
+                (version.directory || "") + " fetch && git log --oneline HEAD..origin/main" }));
       }
 
       function tlsPanel(status) {

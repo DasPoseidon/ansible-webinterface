@@ -483,6 +483,18 @@ passwortlosem `become` arbeiten.
 
 ## Betrieb
 
+**Welcher Stand läuft?** Unten in der Seitenleiste steht Version und Commit,
+Einzelheiten dazu unter **Verwaltung → Zustand**: Commit mit Link ins
+Repository, Datum, Betreff und ein Hinweis, falls verfolgte Dateien lokal
+geändert wurden. Auf der Kommandozeile:
+
+```bash
+./bin/ansible-web-admin version
+```
+
+Ob es etwas Neueres gibt, beantwortet `git fetch && git log --oneline HEAD..origin/main`
+im Installationsverzeichnis.
+
 **Protokolle des Dienstes:** `journalctl -u ansible-web -f` (systemd) bzw.
 `/var/log/ansible-web.log` (supervisord).
 

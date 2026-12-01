@@ -157,12 +157,23 @@
         item.route === "runs" ? activeBadge : null));
     }
     const user = AW.state.user;
+    const version = AW.state.version || {};
+    const versionLabel = "v" + (version.version || "?") +
+      (version.commit_short ? " · " + version.commit_short : "");
     const sidebar = h("aside", { class: "sidebar" }, brand(), navHost,
       h("div", { class: "sidebar-foot" },
         h("div", { class: "who" }, icon("users", 14),
           h("span", { class: "ellipsis", text: user.name }),
           h("span", { class: "badge plain tiny", text: user.role })),
-        h("button", { class: "small ghost", onclick: logout }, icon("logout", 14), "Abmelden")));
+        h("button", { class: "small ghost", onclick: logout }, icon("logout", 14), "Abmelden"),
+        h("a", { class: "tiny faint", href: AW.linkTo("admin", { tab: "status" }),
+                 style: { display: "block", marginTop: "8px" },
+                 title: "Laufender Stand – Einzelheiten unter Verwaltung" },
+          versionLabel,
+          version.modified
+            ? h("span", { class: "badge changed tiny", style: { marginLeft: "6px" },
+                          text: "geändert" })
+            : null)));
 
     pageHost = h("div", {});
     const topbar = h("header", { class: "topbar" },
@@ -221,6 +232,7 @@
       AW.state.config = me.config || {};
       AW.state.needsSetup = !!me.needs_setup;
       AW.state.roles = me.roles || [];
+      AW.state.version = me.version || {};
       if (!me.authenticated) {
         if (runsSocket) { runsSocket.close(); runsSocket = null; }
         AW.renderLogin(app, { needsSetup: me.needs_setup, config: me.config });

@@ -28,6 +28,7 @@ sys.path.insert(0, str(BASE))
 try:
     from app.auth import ROLES, ROLE_LABELS, AuthError, AuthStore
     from app.config import ConfigError, load_config
+    from app.version import build_info, short_label
 except ImportError as exc:                                   # pragma: no cover
     raise SystemExit("Die Anwendung konnte nicht geladen werden (%s).\n"
                      "Dieses Programm mit dem Python aus dem venv aufrufen:\n"
@@ -129,7 +130,26 @@ def cmd_list_tokens(args) -> int:
     return 0
 
 
+def cmd_version(args) -> int:
+    info = build_info()
+    print("Ansible-Webinterface %s" % short_label(info))
+    print("  Installationsverzeichnis: %s" % info["directory"])
+    if info["from_git"]:
+        print("  Commit:   %s" % info["commit"])
+        print("  Vom:      %s" % (info["commit_date"] or "?"))
+        print("  Betreff:  %s" % (info["subject"] or ""))
+        print("  Branch:   %s" % (info["branch"] or "(keiner)"))
+        if info["modified"]:
+            print("  ACHTUNG:  verfolgte Dateien wurden lokal geaendert")
+        if info["commit_url"]:
+            print("  Im Netz:  %s" % info["commit_url"])
+    else:
+        print("  (kein Git-Klon - die genaue Kennung ist nicht ermittelbar)")
+    return 0
+
+
 def cmd_check(args) -> int:
+    print("Ansible-Webinterface %s\n" % short_label())
     try:
         cfg = load_config(Path(args.config) if args.config else None)
     except ConfigError as exc:
@@ -187,6 +207,8 @@ def main() -> int:
         description="Benutzer und Tokens des Ansible-Webinterfaces verwalten.")
     parser.add_argument("--config", default=os.environ.get("ANSIBLE_WEB_CONFIG"),
                         help="Pfad zur config.yaml")
+    parser.add_argument("--version", action="version",
+                        version="Ansible-Webinterface %s" % short_label())
     sub = parser.add_subparsers(dest="befehl", required=True)
 
     sub.add_parser("benutzer-liste", help="Benutzer auflisten").set_defaults(func=cmd_list_users)
@@ -214,6 +236,7 @@ def main() -> int:
 
     sub.add_parser("token-liste", help="API-Tokens auflisten").set_defaults(func=cmd_list_tokens)
     sub.add_parser("pruefen", help="Konfiguration und Pfade pruefen").set_defaults(func=cmd_check)
+    sub.add_parser("version", help="Laufenden Stand anzeigen").set_defaults(func=cmd_version)
 
     args = parser.parse_args()
     return args.func(args)
