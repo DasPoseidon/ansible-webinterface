@@ -573,6 +573,24 @@ class CrontabService:
                 return await self._save_jobs(jobs, user=user)
         raise CronError("Cron-Job nicht gefunden: %s" % job_id)
 
+    async def retarget_playbooks(self, changes: Dict[str, str], *, user: str) -> Dict[str, Any]:
+        """Setzt den Playbook-Pfad einzelner Jobs neu (nach einem Umzug).
+
+        Zeitplan, Ziel und Optionen bleiben unangetastet - es aendert sich
+        nur, wo das Playbook liegt.
+        """
+        jobs = await self._current_jobs()
+        hit = 0
+        for job in jobs:
+            if job.id in changes:
+                job.playbook = changes[job.id]
+                hit += 1
+        if not hit:
+            return {"ok": True, "jobs": 0}
+        result = await self._save_jobs(jobs, user=user)
+        result["retargeted"] = hit
+        return result
+
     async def import_line(self, raw: str, *, user: str) -> Dict[str, Any]:
         """Uebernimmt eine bestehende, unverwaltete Zeile in den verwalteten Block."""
         parsed = self._parse_job_line(raw)

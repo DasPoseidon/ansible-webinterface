@@ -332,6 +332,28 @@ sich bearbeiten (mit derselben Prüf- und Sicherungslogik), beliebige Dateien
 herunter- und hochladen (auch per Drag & Drop), Ordner als ZIP herunterladen,
 umbenennen, löschen und anlegen.
 
+**Verschieben und Umbenennen** ziehen alles nach, was auf die Datei oder den
+Ordner verweist. Vor dem Ausführen zeigt eine Vorschau, was sich ändert:
+
+* **Verwaltete Cron-Jobs**, die das Playbook aufrufen, bekommen den neuen Pfad.
+  Zeitplan und Optionen bleiben, wie sie sind.
+* **`import_playbook`-Verweise** in anderen Playbooks werden umgeschrieben –
+  und auch die Verweise *im* verschobenen Playbook, denn Ansible löst sie
+  relativ zum Playbook auf. Kommentare und Anführungszeichen bleiben erhalten.
+* **Eigene crontab-Zeilen** außerhalb des verwalteten Blocks werden nur
+  gemeldet, nie verändert.
+* **Ordner neben dem Playbook** (`roles/`, `files/`, `templates/` …) sucht
+  Ansible ebenfalls relativ zum Playbook. Nutzt ein Playbook sie, gibt es eine
+  Warnung – mitverschieben lassen sie sich nicht automatisch.
+
+Ausgeführt wird transaktional: verschieben, Verweise umschreiben, alle
+betroffenen Playbooks mit `--syntax-check` prüfen. Scheitert die Prüfung –
+etwa weil eine Rolle am neuen Ort nicht gefunden wird –, wird alles
+zurückgenommen; auf Wunsch lässt sich der Umzug trotzdem erzwingen. Erst danach
+wird die crontab angepasst, und alles landet in einem gemeinsamen Git-Commit.
+Inventory und Daten-/Konfigordner lassen sich nicht verschieben, weil ihr Pfad
+in der `config.yaml` steht.
+
 Alle Pfade sind fest auf das Ansible-Verzeichnis begrenzt: `..`, absolute
 Pfade und Verweise, die nach draußen zeigen, werden abgewiesen. Das
 `.git`-Verzeichnis ist gesperrt.

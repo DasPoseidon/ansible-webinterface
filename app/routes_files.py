@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -35,6 +36,14 @@ class ValidateBody(BaseModel):
 class NameBody(BaseModel):
     path: str = Field(min_length=0, max_length=4096)
     name: str = Field(min_length=1, max_length=255)
+
+
+class MoveBody(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    dest: str = Field(default="", max_length=4096)
+    name: Optional[str] = Field(default=None, max_length=255)
+    dry_run: bool = True
+    force: bool = False
 
 
 class CommitBody(BaseModel):
@@ -163,17 +172,75 @@ async def create_dir(body: NameBody, request: Request,
     return result
 
 
+@router.get("/files/dirs")
+async def list_dirs(found: Principal = Depends(require("files.read"))) -> Dict[str, Any]:
+    """Alle Ordner im Ansible-Verzeichnis - fuer die Zielauswahl beim Verschieben."""
+    services = get_services()
+    root = services.cfg.ansible_dir
+
+    def walk() -> List[str]:
+        out = [""]
+        for current, dirs, _ in os.walk(str(root)):
+            dirs[:] = sorted(d for d in dirs if d != ".git" and not d.startswith(".aw-"))
+            for name in dirs:
+                rel = os.path.relpath(os.path.join(current, name), str(root))
+                out.append(rel)
+                if len(out) >= 3000:
+                    return out
+        return out
+
+    return {"dirs": await asyncio.to_thread(walk)}
+
+
+async def _move(services, body: MoveBody, found: Principal, request: Request) -> Dict[str, Any]:
+    if body.dry_run:
+        plan = await services.relocator.plan(body.path, body.dest, body.name)
+        return {"plan": plan.to_dict()}
+    result = await services.relocator.execute(body.path, body.dest, body.name,
+                                              user=found.name, force=body.force)
+    plan = result.get("plan") or {}
+    services.inventory.invalidate()
+    services.audit.write(
+        found.name, "datei.verschoben" if result.get("moved") else "datei.verschieben.abgelehnt",
+        body.path, ok=bool(result.get("moved")),
+        detail={"ziel": plan.get("target"),
+                "cron": [c["name"] for c in result.get("cron_changed") or []],
+                "verweise": len(plan.get("import_changes") or []),
+                "erzwungen": bool(result.get("forced")),
+                "fehler": result.get("error")},
+        ip=client_ip(request))
+    return result
+
+
+@router.post("/files/move")
+async def move_entry(body: MoveBody, request: Request,
+                     found: Principal = Depends(require("files.write"))) -> Dict[str, Any]:
+    """Verschieben oder umbenennen - erst als Vorschau (dry_run), dann ausfuehren.
+
+    Verwaltete Cron-Jobs werden dabei mit angepasst, auch wenn der Benutzer
+    sonst keine Cron-Rechte hat: es aendert sich nur der Pfad, nicht was
+    wann laeuft. Wer Dateien bearbeiten darf, bestimmt ohnehin, was dort
+    ausgefuehrt wird.
+    """
+    return await _move(get_services(), body, found, request)
+
+
 @router.post("/files/rename")
 async def rename_entry(body: NameBody, request: Request,
                        found: Principal = Depends(require("files.write"))) -> Dict[str, Any]:
+    """Umbenennen ist Verschieben in denselben Ordner - mit denselben Anpassungen."""
     services = get_services()
     try:
-        result = await services.files.rename(body.path, body.name, user=found.name)
+        current = services.files.resolve(body.path)
     except (FileError, AccessDenied) as exc:
         raise _handle(exc)
-    services.inventory.invalidate()
-    services.audit.write(found.name, "datei.umbenannt", body.path,
-                         detail={"neu": result["path"]}, ip=client_ip(request))
+    parent = services.files.rel(current.parent)
+    result = await _move(services, MoveBody(path=body.path, dest=parent, name=body.name,
+                                            dry_run=False), found, request)
+    if not result.get("moved"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=result.get("error") or "Umbenennen fehlgeschlagen")
+    result["path"] = (result.get("plan") or {}).get("target")
     return result
 
 
