@@ -332,6 +332,16 @@ wird gesammelt mit einem Klick.
   durchläuft die Datei denselben Weg wie im Texteditor: `ansible-inventory`,
   Sicherungskopie, Git-Commit, Konflikterkennung.
 
+**Hosts in mehreren Gruppen** erscheinen einmal, mit allen Gruppen in der
+Spalte „Gruppen“. Ansible führt die Variablen aller Einträge eines Hosts
+zusammen; steht dieselbe Variable an mehreren Stellen, gilt die zuletzt in der
+Datei gelesene. Genau diesen Wert zeigt die Zelle; ist er anderswo abweichend
+gesetzt, ist die Zelle markiert und der Tooltip nennt die Stellen. Eine
+Änderung wird dort eingetragen, wo der geltende Wert steht. Neue
+Gruppenmitgliedschaften entstehen als leerer Eintrag; wird eine Gruppe
+entfernt, deren Eintrag geltende Werte trug, ziehen diese zum letzten
+verbleibenden Eintrag um, damit Ansible weiterhin dasselbe sieht.
+
 Gruppenvariablen und die Gruppenstruktur selbst bleiben dem Texteditor
 vorbehalten. INI-Inventories und Inventory-Verzeichnisse lassen sich nur als
 Text bearbeiten.

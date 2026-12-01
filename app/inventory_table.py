@@ -108,42 +108,73 @@ def _strip_comment(fragment: str) -> str:
 
 
 # -- Gruppen und Hosts durchlaufen ----------------------------------------
+#
+# Ein Host kann in mehreren Gruppen stehen. Ansible fuehrt alle Vorkommen
+# zusammen; bei gleichen Variablen gewinnt das letzte in Dateireihenfolge.
+# Die Reihenfolge folgt dabei den Schluesseln in der Datei: steht children:
+# vor hosts:, werden erst die Untergruppen gelesen. Gegen ansible-inventory
+# geprueft.
 
 
-def _walk(document: Any) -> Iterator[Tuple[str, str, Any]]:
-    """Liefert (Ort, Gruppe, hosts-Mapping) fuer jede Gruppe im Inventory."""
+def _walk(document: Any) -> Iterator[Tuple[str, str, str, Any]]:
+    """Liefert ("group", Ort, Name, Knoten) und ("hosts", Ort, Name, hosts) in Lesereihenfolge."""
     if not isinstance(document, dict):
         return
 
-    def visit(name: str, node: Any, location: str) -> Iterator[Tuple[str, str, Any]]:
+    def visit(name: str, node: Any, location: str) -> Iterator[Tuple[str, str, str, Any]]:
+        yield "group", location, name, node
         if not isinstance(node, dict):
-            yield location, name, None
             return
-        yield location, name, node.get("hosts")
-        children = node.get("children")
-        if isinstance(children, dict):
-            for child, sub in children.items():
-                yield from visit(str(child), sub, location + "/children/" + str(child))
+        for key, value in node.items():
+            if key == "hosts" and isinstance(value, dict):
+                yield "hosts", location, name, value
+            elif key == "children" and isinstance(value, dict):
+                for child, sub in value.items():
+                    yield from visit(str(child), sub, location + "/children/" + str(child))
 
     for name, node in document.items():
         yield from visit(str(name), node, str(name))
 
 
-def _host_definitions(document: Any) -> Dict[Tuple[str, str], Dict[str, Any]]:
-    """(Ort, Host) -> direkt beim Host stehende Variablen."""
-    out: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    for location, _group, hosts in _walk(document):
-        if not isinstance(hosts, dict):
+def _occurrences(document: Any) -> Dict[str, List[Tuple[str, str, Any]]]:
+    """Host -> [(Ort, Gruppe, Variablen oder None)] in Lesereihenfolge."""
+    out: Dict[str, List[Tuple[str, str, Any]]] = {}
+    for kind, location, group, hosts in _walk(document):
+        if kind != "hosts":
             continue
         for host, variables in hosts.items():
-            out[(location, str(host))] = dict(variables) if isinstance(variables, dict) else {}
+            out.setdefault(str(host), []).append((location, group, variables))
+    return out
+
+
+def _effective(document: Any) -> Dict[str, Dict[str, Any]]:
+    """Was Ansible je Host als Host-Variablen sieht."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for host, occs in _occurrences(document).items():
+        merged: Dict[str, Any] = {}
+        for _loc, _group, variables in occs:
+            if isinstance(variables, dict):
+                merged.update(variables)
+        out[host] = merged
+    return out
+
+
+def _memberships(document: Any) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = {}
+    for host, occs in _occurrences(document).items():
+        groups: List[str] = []
+        for _loc, group, _vars in occs:
+            if group not in groups:
+                groups.append(group)
+        out[host] = groups
     return out
 
 
 def _without_hosts(document: Any) -> Any:
     """Das Inventory ohne die hosts-Abschnitte - fuer den Vergleich des Rests."""
     if isinstance(document, dict):
-        return {k: (None if k == "hosts" else _without_hosts(v)) for k, v in document.items()}
+        out = {k: _without_hosts(v) for k, v in document.items() if k != "hosts"}
+        return out or None
     if isinstance(document, list):
         return [_without_hosts(v) for v in document]
     return document
@@ -169,35 +200,48 @@ def load_table(text: str) -> Dict[str, Any]:
         raise TableError("Das Inventory laesst sich nicht einlesen: %s" % exc)
 
     source_lines = text.splitlines()
-    meaning_defs = _host_definitions(meaning)
+    effective = _effective(meaning)
+    meaning_occs = _occurrences(meaning)
     groups: List[Dict[str, str]] = []
-    seen_groups = set()
+    for kind, location, group, _node in _walk(tree):
+        if kind == "group" and group not in {g["name"] for g in groups}:
+            groups.append({"name": group, "location": location})
+
     rows: List[Dict[str, Any]] = []
     columns: List[str] = []
-
-    for location, group, hosts in _walk(tree):
-        if group not in seen_groups:
-            seen_groups.add(group)
-            groups.append({"name": group, "location": location})
-        if not isinstance(hosts, dict):
-            continue
-        for host, variables in hosts.items():
-            host = str(host)
-            semantic = meaning_defs.get((location, host), {})
-            cells: Dict[str, Dict[str, Any]] = {}
+    for host, occs in _occurrences(tree).items():
+        cells: Dict[str, Dict[str, Any]] = {}
+        definers: Dict[str, List[int]] = {}
+        for index, (_loc, _group, variables) in enumerate(occs):
             if isinstance(variables, dict):
                 for key in variables:
-                    key_s = str(key)
-                    if key_s not in columns:
-                        columns.append(key_s)
-                    value = semantic.get(key_s)
-                    display = _display(variables, key, value, source_lines)
-                    cells[key_s] = {"text": display[0], "type": _type_name(value),
-                                    "complex": display[1]}
-            rows.append({"key": location + "::" + host, "location": location,
-                         "group": group, "name": host, "cells": cells})
+                    definers.setdefault(str(key), []).append(index)
+        for key, indexes in definers.items():
+            if key not in columns:
+                columns.append(key)
+            value = effective[host].get(key)
+            last = indexes[-1]
+            variables = occs[last][2]
+            raw_key = next(k for k in variables if str(k) == key)
+            text_value, is_complex = _display(variables, raw_key, value, source_lines)
+            cell = {"text": text_value, "type": _type_name(value), "complex": is_complex}
+            differing = []
+            for i in indexes:
+                semantic_vars = meaning_occs[host][i][2] or {}
+                if semantic_vars.get(key) != value:
+                    differing.append(occs[i][1])
+            if differing:
+                cell["conflict"] = {
+                    "used_from": occs[last][1],
+                    "overridden": differing,
+                }
+            cells[key] = cell
+        groups_of_host: List[str] = []
+        for _loc, group, _vars in occs:
+            if group not in groups_of_host:
+                groups_of_host.append(group)
+        rows.append({"key": host, "name": host, "groups": groups_of_host, "cells": cells})
 
-    # ansible_host zuerst - das ist die Spalte, nach der man meist sucht
     if "ansible_host" in columns:
         columns.remove("ansible_host")
         columns.insert(0, "ansible_host")
@@ -218,7 +262,6 @@ def _display(mapping: CommentedMap, key: Any, value: Any,
     if line is not None and 0 <= line < len(lines):
         fragment = _strip_comment(lines[line][col:])
         if fragment:
-            # Nur einzeilige Werte; ein Block-Wert beginnt erst auf der naechsten Zeile
             try:
                 if yaml.safe_load(fragment) == value:
                     return fragment, False
@@ -269,132 +312,217 @@ def _needs_quotes(text: str) -> bool:
         return True
 
 
-def apply_changes(text: str, changes: List[Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:
-    """Wendet die Tabellenaenderungen an und prueft das Ergebnis."""
-    rt = _round_trip(text)
-    tree = rt.load(text)
-    before = yaml.safe_load(text)
-    expected = _host_definitions(before)
+HOSTNAME_RE = re.compile(r"^[A-Za-z0-9_.:\-\[\]]+$")
+VARNAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-    locations: Dict[str, Any] = {}
-    group_location: Dict[str, str] = {}
-    for location, group, _hosts in _walk(tree):
-        locations[location] = None
-        group_location.setdefault(group, location)
 
-    def group_node(location: str) -> CommentedMap:
-        node = tree
+class _Tree:
+    """Zugriff auf die Gruppen in der ruamel-Struktur."""
+
+    def __init__(self, tree: Any) -> None:
+        self.tree = tree
+
+    def locations(self) -> Dict[str, str]:
+        """Gruppe -> erster Ort, an dem sie definiert ist."""
+        out: Dict[str, str] = {}
+        for kind, location, group, _node in _walk(self.tree):
+            if kind == "group":
+                out.setdefault(group, location)
+        return out
+
+    def node(self, location: str) -> Any:
         parts = location.split("/")
-        node = tree[parts[0]]
+        parent, key = self.tree, parts[0]
         index = 1
         while index < len(parts):
-            node = node[parts[index]][parts[index + 1]]
+            parent = parent[key][parts[index]]
+            key = parts[index + 1]
             index += 2
-        if node is None:
-            raise TableError("Die Gruppe an %s ist leer und kann keine Hosts aufnehmen." % location)
-        return node
+        if parent[key] is None:
+            # "gruppe:" ohne Inhalt - fuer neue Hosts in ein Mapping verwandeln
+            parent[key] = CommentedMap()
+        return parent[key]
 
-    def hosts_of(location: str, create: bool = False) -> Optional[CommentedMap]:
-        node = group_node(location)
+    def hosts(self, location: str, create: bool = False) -> Optional[CommentedMap]:
+        node = self.node(location)
         hosts = node.get("hosts")
         if hosts is None and create:
             hosts = CommentedMap()
             node["hosts"] = hosts
         return hosts
 
-    summary = {"changed": 0, "added": 0, "deleted": 0, "renamed": 0, "moved": 0}
+    def occurrences(self, host: str) -> List[Tuple[str, str, CommentedMap]]:
+        """[(Ort, Gruppe, hosts-Mapping)] fuer einen Host, in Lesereihenfolge."""
+        out = []
+        for kind, location, group, hosts in _walk(self.tree):
+            if kind == "hosts" and host in hosts:
+                out.append((location, group, hosts))
+        return out
+
+
+def _ensure_map(hosts: CommentedMap, host: str) -> CommentedMap:
+    variables = hosts[host]
+    if not isinstance(variables, dict):
+        variables = CommentedMap()
+        hosts[host] = variables
+    elif getattr(variables, "fa", None) is not None and variables.fa.flow_style():
+        variables.fa.set_block_style()
+    return variables
+
+
+def _rename_key(mapping: CommentedMap, old: str, new: str) -> None:
+    position = list(mapping.keys()).index(old)
+    value = mapping.pop(old)
+    mapping.insert(position, new, value)
+
+
+def apply_changes(text: str, changes: List[Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:
+    """Wendet die Tabellenaenderungen an und prueft das Ergebnis mit Ansibles Lesart."""
+    rt = _round_trip(text)
+    tree = rt.load(text)
+    before = yaml.safe_load(text)
+    expected_vars = _effective(before)
+    expected_groups = {h: set(g) for h, g in _memberships(before).items()}
+    access = _Tree(tree)
+    summary = {"changed": 0, "added": 0, "deleted": 0, "renamed": 0, "regrouped": 0}
 
     for change in changes:
         key = change.get("key")
         name = str(change.get("name") or "").strip()
-        group = str(change.get("group") or "").strip()
+        wanted = [str(g).strip() for g in (change.get("groups") or []) if str(g).strip()]
+        locations = access.locations()
+
+        if not change.get("deleted"):
+            if not name or not HOSTNAME_RE.match(name):
+                raise TableError("„%s“ ist kein gueltiger Hostname." % name)
+            if not wanted:
+                raise TableError("Host %s muss in mindestens einer Gruppe bleiben." % name)
+            for group in wanted:
+                if group not in locations:
+                    raise TableError("Unbekannte Gruppe: %s" % group)
+
         if key:
-            location, _, old_name = key.partition("::")
-            hosts = hosts_of(location)
-            if hosts is None or old_name not in hosts:
-                raise TableError("Host %s wurde inzwischen aus dem Inventory entfernt. "
-                                 "Bitte neu laden." % old_name)
-            old_key = (location, old_name)
+            occs = access.occurrences(key)
+            if not occs:
+                raise TableError("Host %s steht nicht mehr im Inventory. Bitte neu laden." % key)
             if change.get("deleted"):
-                del hosts[old_name]
-                expected.pop(old_key, None)
+                for _loc, _group, hosts in occs:
+                    del hosts[key]
+                expected_vars.pop(key, None)
+                expected_groups.pop(key, None)
                 summary["deleted"] += 1
                 continue
-            variables = hosts[old_name]
-            semantic = dict(expected.pop(old_key, {}))
+            semantic = dict(expected_vars.pop(key, {}))
+            old_groups = []
+            for _loc, group, _h in occs:
+                if group not in old_groups:
+                    old_groups.append(group)
+            expected_groups.pop(key, None)
         else:
-            if not name:
-                raise TableError("Ein neuer Host braucht einen Namen.")
-            location = group_location.get(group)
-            if location is None:
-                raise TableError("Unbekannte Gruppe: %s" % group)
-            hosts = hosts_of(location, create=True)
-            old_name = None
-            variables = None
+            if any(access.occurrences(name)) or name in expected_vars:
+                raise TableError("Den Host %s gibt es schon." % name)
+            first = access.hosts(locations[wanted[0]], create=True)
+            first[name] = None
+            key = name
             semantic = {}
+            old_groups = [wanted[0]]
             summary["added"] += 1
 
-        if not name or not re.match(r"^[A-Za-z0-9_.:\-\[\]]+$", name):
-            raise TableError("„%s“ ist kein gueltiger Hostname." % name)
+        # 1) Gruppen: neue Mitgliedschaften als leere Eintraege anhaengen,
+        #    weggefallene entfernen - deren Variablen ziehen um, falls sie galten
+        added_groups = [g for g in wanted if g not in old_groups]
+        removed_groups = [g for g in old_groups if g not in wanted]
+        for group in added_groups:
+            hosts = access.hosts(locations[group], create=True)
+            if key not in hosts:
+                hosts[key] = None
+        orphaned: Dict[str, Any] = {}
+        for location, group, hosts in access.occurrences(key):
+            if group in removed_groups:
+                variables = hosts[key]
+                if isinstance(variables, dict):
+                    for var, node in variables.items():
+                        orphaned[str(var)] = node
+                del hosts[key]
+        if orphaned:
+            # Nur was dort zuletzt galt, muss erhalten bleiben: nachrechnen,
+            # welche Werte ohne das entfernte Vorkommen nicht mehr stimmen, und
+            # diese beim letzten verbleibenden Vorkommen ablegen - danach kann
+            # nichts mehr ueberschreiben.
+            current = _effective(yaml.safe_load(_dump(rt, tree))).get(key, {})
+            remaining = access.occurrences(key)
+            target = None
+            for var, node in orphaned.items():
+                if var in semantic and (var not in current or current[var] != semantic[var]):
+                    if target is None:
+                        target = _ensure_map(remaining[-1][2], key)
+                    target[var] = node
+        if added_groups or removed_groups:
+            summary["regrouped"] += 1 if change.get("key") else 0
 
-        # Variablen anpassen
+        # 2) Variablen: dort aendern, wo der geltende Wert steht
+        touched = False
         for column, raw in (change.get("set") or {}).items():
             column = str(column).strip()
-            if not column or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", column):
+            if not VARNAME_RE.match(column):
                 raise TableError("„%s“ ist kein gueltiger Variablenname." % column)
+            occs = access.occurrences(key)
+            definers = [(loc, grp, hosts) for loc, grp, hosts in occs
+                        if isinstance(hosts[key], dict) and column in hosts[key]]
+            touched = True
             if raw is None or str(raw).strip() == "":
-                if isinstance(variables, dict) and column in variables:
-                    del variables[column]
+                for _l, _g, hosts in definers:
+                    del hosts[key][column]
                 semantic.pop(column, None)
                 continue
-            if not isinstance(variables, dict):
-                variables = CommentedMap()
-            elif getattr(variables, "fa", None) is not None and variables.fa.flow_style():
-                variables.fa.set_block_style()
-            original_node = variables.get(column)
-            node, meaning = _node_from_text(str(raw), semantic.get(column), original_node)
+            if definers:
+                hosts = definers[-1][2]
+            else:
+                with_vars = [h for _l, _g, h in occs if isinstance(h[key], dict) and h[key]]
+                hosts = with_vars[0] if with_vars else occs[0][2]
+            variables = _ensure_map(hosts, key)
+            node, meaning = _node_from_text(str(raw), semantic.get(column), variables.get(column))
             variables[column] = node
             semantic[column] = meaning
-        for column in change.get("unset") or []:
-            if isinstance(variables, dict) and column in variables:
-                del variables[column]
-            semantic.pop(column, None)
-        if (change.get("set") or change.get("unset")) and key:
+        if touched and change.get("key"):
             summary["changed"] += 1
 
-        # Umbenennen und Gruppe wechseln
-        target_location = group_location.get(group, location) if group else location
-        if key and old_name is not None:
-            position = list(hosts.keys()).index(old_name)
-            del hosts[old_name]
-            if target_location != location:
-                summary["moved"] += 1
-                hosts = hosts_of(target_location, create=True)
-                position = len(hosts)
-            elif name != old_name:
+        # Leere Mappings wieder zu "host:" machen
+        for _l, _g, hosts in access.occurrences(key):
+            if isinstance(hosts[key], dict) and not hosts[key]:
+                hosts[key] = None
+
+        # 3) Umbenennen - in allen Vorkommen
+        if name != key:
+            if access.occurrences(name):
+                raise TableError("Den Host %s gibt es schon." % name)
+            for _l, _g, hosts in access.occurrences(key):
+                _rename_key(hosts, key, name)
+            if change.get("key"):
                 summary["renamed"] += 1
-        else:
-            position = len(hosts)
-        if name in hosts:
-            raise TableError("In dieser Gruppe gibt es den Host %s schon." % name)
-        if isinstance(variables, dict) and not variables:
-            variables = None
-        hosts.insert(position, name, variables)
-        expected[(target_location, name)] = semantic
+
+        expected_vars[name] = semantic
+        expected_groups[name] = set(wanted)
 
     new_text = _dump(rt, tree)
 
     # Gegenprobe mit Ansibles Lesart
     after = yaml.safe_load(new_text)
-    actual = _host_definitions(after)
+    actual_vars = _effective(after)
+    actual_groups = {h: set(g) for h, g in _memberships(after).items()}
     problems = []
-    for host_key in sorted(set(expected) | set(actual)):
-        if expected.get(host_key) != actual.get(host_key):
-            problems.append("%s: erwartet %r, waere %r" % (
-                host_key[1], expected.get(host_key), actual.get(host_key)))
+    for host in sorted(set(expected_vars) | set(actual_vars)):
+        if expected_vars.get(host) != actual_vars.get(host):
+            problems.append("%s: Variablen erwartet %r, waeren %r" % (
+                host, expected_vars.get(host), actual_vars.get(host)))
+        if expected_groups.get(host) != actual_groups.get(host):
+            problems.append("%s: Gruppen erwartet %s, waeren %s" % (
+                host, sorted(expected_groups.get(host) or []),
+                sorted(actual_groups.get(host) or [])))
     if _without_hosts(before) != _without_hosts(after):
         problems.append("ausserhalb der Hosts wuerde sich etwas aendern")
     if problems:
         raise TableError("Die Aenderung wuerde mehr veraendern als gewollt - es wurde nichts "
                          "gespeichert. " + "; ".join(problems[:5]))
     return new_text, summary
+

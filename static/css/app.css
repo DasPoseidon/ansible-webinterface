@@ -649,3 +649,13 @@ table.inv-table tbody tr:hover td.inv-host { background: var(--panel-3); }
 .t-list, .t-dict, table.inv-table input.t-list, table.inv-table input.t-dict { color: #66d97a; }
 .t-null, table.inv-table input.t-null { color: var(--text-faint); }
 .inv-legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 8px 12px; border-top: 1px solid var(--border-soft); }
+
+table.inv-table button.inv-groups {
+  background: transparent; border: 1px solid transparent; border-radius: 0;
+  font-family: var(--mono); font-size: 12px; padding: 6px 8px; width: 100%;
+  min-width: 140px; max-width: 280px; text-align: left; justify-content: flex-start;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block;
+}
+table.inv-table button.inv-groups:hover { border-color: var(--border); background: transparent; }
+table.inv-table button.inv-groups.dirty { background: #33280d; border-color: #6b531a; }
+table.inv-table input.conflict { box-shadow: inset 3px 0 0 var(--changed); }

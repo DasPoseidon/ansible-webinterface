@@ -166,7 +166,7 @@ async def save_inventory_table(body: TableBody, request: Request,
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     parts = ["%d %s" % (n, label) for key, label in (
         ("changed", "geaendert"), ("added", "neu"), ("deleted", "geloescht"),
-        ("renamed", "umbenannt"), ("moved", "Gruppe gewechselt")) if (n := summary.get(key))]
+        ("renamed", "umbenannt"), ("regrouped", "Gruppen geaendert")) if (n := summary.get(key))]
     message = body.message.strip() or "Inventory per Tabelle: " + (", ".join(parts) or "keine Aenderung")
     rel = services.cfg.relative(services.cfg.inventory)
     try:

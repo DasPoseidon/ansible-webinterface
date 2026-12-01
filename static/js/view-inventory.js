@@ -36,7 +36,7 @@
       }
 
       function editOf(row) {
-        if (!edits.has(row.key)) edits.set(row.key, { name: row.name, group: row.group, set: {}, deleted: false });
+        if (!edits.has(row.key)) edits.set(row.key, { name: row.name, groups: row.groups.slice(), set: {}, deleted: false });
         return edits.get(row.key);
       }
 
@@ -61,7 +61,7 @@
           const removed = Array.from(removedColumns).filter((c) => row.cells[c]);
           if (!edit && !removed.length) continue;
           const change = { key: row.key, name: (edit ? edit.name : row.name).trim(),
-                           group: edit ? edit.group : row.group, set: {} };
+                           groups: edit ? edit.groups : row.groups, set: {} };
           if (edit && edit.deleted) { change.deleted = true; out.push(change); continue; }
           if (edit) {
             for (const [col, value] of Object.entries(edit.set)) {
@@ -71,7 +71,7 @@
           }
           for (const col of removed) change.set[col] = "";
           const changed = Object.keys(change.set).length || change.name !== row.name ||
-                          change.group !== row.group;
+                          !sameGroups(change.groups, row.groups);
           if (changed) out.push(change);
         }
         for (const row of added) {
@@ -79,9 +79,13 @@
           for (const [col, value] of Object.entries(row.set)) {
             if (value && !removedColumns.has(col)) set[col] = value;
           }
-          out.push({ key: null, name: row.name.trim(), group: row.group, set });
+          out.push({ key: null, name: row.name.trim(), groups: row.groups, set });
         }
         return out;
+      }
+
+      function sameGroups(a, b) {
+        return a.length === b.length && a.every((g) => b.includes(g));
       }
 
       function updateButtons() {
@@ -96,7 +100,7 @@
 
       function sortValue(row, col) {
         if (col === "__host") return (edits.get(row.key) || row).name || "";
-        if (col === "__group") return (edits.get(row.key) || row).group || "";
+        if (col === "__group") return ((edits.get(row.key) || row).groups || []).join(", ");
         return cellText(row, col);
       }
 
@@ -133,7 +137,7 @@
 
         const head = [
           headerCell("Host", "__host"),
-          headerCell("Gruppe", "__group"),
+          headerCell("Gruppen", "__group"),
           ...cols.map((col) => headerCell(col, col, canWrite
             ? h("button", { class: "th-menu", title: "Spalte umbenennen oder entfernen",
                             onclick: () => columnMenu(col) }, "⋯")
@@ -145,7 +149,7 @@
           const edit = row.isNew ? row : edits.get(row.key);
           const deleted = !!(edit && edit.deleted);
           const name = edit ? edit.name : row.name;
-          const group = edit ? edit.group : row.group;
+          const groups = (edit ? edit.groups : row.groups) || [];
           const nameInput = h("input", { type: "text", value: name, disabled: !canWrite || deleted,
             class: "inv-name" + ((!row.isNew && name !== row.name) ? " dirty" : ""),
             oninput: (event) => {
@@ -153,24 +157,31 @@
               event.target.classList.toggle("dirty", !row.isNew && event.target.value !== row.name);
               updateButtons();
             } });
-          const groupSelect = h("select", { disabled: !canWrite || deleted,
-            class: (!row.isNew && group !== row.group) ? "dirty" : "",
-            onchange: (event) => {
-              (row.isNew ? row : editOf(row)).group = event.target.value;
-              event.target.classList.toggle("dirty", !row.isNew && event.target.value !== row.group);
-              updateButtons();
-            } }, ...groupNames.map((g) => h("option", { value: g, text: g, selected: g === group })));
-
+          const groupButton = h("button", {
+            class: "inv-groups" + ((!row.isNew && !sameGroups(groups, row.groups)) ? " dirty" : ""),
+            disabled: !canWrite || deleted,
+            title: groups.length > 1
+              ? "In " + groups.length + " Gruppen. Ansible führt die Variablen aller Einträge zusammen."
+              : "Gruppen ändern",
+            onclick: () => groupDialog(row),
+          }, groups.length ? groups.join(", ") : "– keine –");
           const cells = cols.map((col) => {
             const meta = !row.isNew && row.cells[col];
             const type = meta ? meta.type : null;
+            const conflict = meta && meta.conflict;
             const input = h("input", { type: "text", value: cellText(row, col),
               disabled: !canWrite || deleted,
-              class: "t-" + (type || "neu") + (isCellDirty(row, col) ? " dirty" : ""),
-              title: type
+              class: "t-" + (type || "neu") + (isCellDirty(row, col) ? " dirty" : "") +
+                     (conflict ? " conflict" : ""),
+              title: (type
                 ? "Ansible liest das als: " + (TYPE_LABELS[type] || type) +
                   (meta.complex ? " (mehrzeilig in der Datei – wird beim Ändern einzeilig)" : "")
-                : "Leer = Variable nicht gesetzt",
+                : "Leer = Variable nicht gesetzt") +
+                (conflict
+                  ? "\n\nMehrfach gesetzt. Es gilt der Wert aus „" + conflict.used_from +
+                    "“; anders gesetzt in: " + conflict.overridden.join(", ") +
+                    ". Eine Änderung hier wird dort eingetragen, wo der geltende Wert steht."
+                  : ""),
               oninput: (event) => {
                 if (row.isNew) row.set[col] = event.target.value;
                 else editOf(row).set[col] = event.target.value;
@@ -193,7 +204,7 @@
 
           return h("tr", { class: (deleted ? "deleted" : "") + (row.isNew ? " new" : "") },
             h("td", { class: "inv-host" }, nameInput),
-            h("td", { class: "inv-group" }, groupSelect),
+            h("td", { class: "inv-group" }, groupButton),
             cells, action);
         });
 
@@ -253,6 +264,38 @@
         });
       }
 
+      function groupDialog(row) {
+        const current = new Set((row.isNew ? row.groups : (edits.get(row.key) || row).groups) || []);
+        const boxes = data.groups.map((g) => {
+          const box = h("input", { type: "checkbox", checked: current.has(g.name) });
+          return { name: g.name, box, label: h("label", { class: "check" }, box,
+            h("span", { class: "mono", text: g.name }),
+            g.location.includes("/") ? h("span", { class: "tiny faint", text: "  " + g.location.replace(/\/children\//g, " › ") }) : null) };
+        });
+        modal({
+          title: "Gruppen von " + ((row.isNew ? row.name : (edits.get(row.key) || row).name) || "neuem Host"),
+          width: "480px",
+          body: h("div", {},
+            h("div", { class: "hint mb", text:
+              "Ein Host kann in mehreren Gruppen stehen. Neue Mitgliedschaften werden als " +
+              "leerer Eintrag angelegt; die Variablen bleiben, wo sie sind." }),
+            h("div", { class: "list-scroll", style: { maxHeight: "50vh" } }, ...boxes.map((b) => b.label))),
+          buttons: [
+            { label: "Abbrechen", onClick: (close) => close() },
+            { label: "Übernehmen", class: "primary", onClick: (close) => {
+              const chosen = boxes.filter((b) => b.box.checked).map((b) => b.name);
+              if (!chosen.length) { toast("Mindestens eine Gruppe auswählen", "warn"); return; }
+              // Reihenfolge: bisherige zuerst, neue dahinter
+              const before = row.isNew ? row.groups : (edits.get(row.key) || row).groups;
+              const ordered = before.filter((g) => chosen.includes(g))
+                .concat(chosen.filter((g) => !before.includes(g)));
+              if (row.isNew) row.groups = ordered; else editOf(row).groups = ordered;
+              close(); render();
+            } },
+          ],
+        });
+      }
+
       async function addColumn() {
         const name = await promptDialog({ title: "Spalte hinzufügen", label: "Variablenname",
           placeholder: "z. B. standort", hint: "Wird nur bei Hosts gesetzt, für die du einen Wert einträgst." });
@@ -270,7 +313,7 @@
       function addHost() {
         const groups = data.groups.filter((g) => g.name !== "all");
         added.push({ isNew: true, key: "neu-" + (++newId), name: "", set: {},
-                     group: (groups[0] || data.groups[0]).name });
+                     groups: [(groups[0] || data.groups[0]).name] });
         filter = ""; search.value = "";
         render();
         const inputs = tableHost.querySelectorAll("tr.new .inv-name");
@@ -305,7 +348,7 @@
           AW.clear(statusHost);
           const bits = [];
           for (const [key, label] of [["changed", "geändert"], ["added", "neu"], ["deleted", "gelöscht"],
-                                      ["renamed", "umbenannt"], ["moved", "Gruppe gewechselt"]]) {
+                                      ["renamed", "umbenannt"], ["regrouped", "Gruppen geändert"]]) {
             if (result.summary[key]) bits.push(result.summary[key] + " " + label);
           }
           toast("Inventory gespeichert: " + bits.join(", ") +
