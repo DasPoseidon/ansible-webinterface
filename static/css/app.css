@@ -600,3 +600,52 @@ table.matrix td.cell:hover { background: var(--panel-3); }
 /* Untere Zeile der Laufansicht: Matrix braucht die volle Breite */
 .run-bottom.stack { display: grid; gap: 16px; grid-template-columns: 1fr; }
 .run-bottom.stack .console { --console-h: 380px; }
+
+/* -- Inventory-Tabelle ------------------------------------------------- */
+
+.inv-wrap { overflow: auto; max-height: 72vh; }
+table.inv-table { border-collapse: separate; border-spacing: 0; width: auto; min-width: 100%; }
+table.inv-table th, table.inv-table td { padding: 0; border-bottom: 1px solid var(--border-soft); }
+table.inv-table thead th {
+  position: sticky; top: 0; z-index: 3; background: var(--panel-2);
+  padding: 7px 8px; white-space: nowrap; text-transform: none; letter-spacing: 0;
+  font-family: var(--mono); font-size: 11.5px; color: var(--text-dim);
+}
+table.inv-table thead th.sorted { color: var(--text); }
+table.inv-table .th-label { cursor: pointer; }
+table.inv-table .th-menu {
+  padding: 0 5px; margin-left: 4px; font-size: 12px; line-height: 1.2;
+  background: none; border: 0; color: var(--text-faint);
+}
+table.inv-table .th-menu:hover { color: var(--text); background: var(--panel-3); }
+table.inv-table thead th:first-child, table.inv-table td.inv-host {
+  position: sticky; left: 0; z-index: 2; background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+table.inv-table thead th:first-child { z-index: 4; background: var(--panel-2); }
+table.inv-table input, table.inv-table select {
+  border: 1px solid transparent; border-radius: 0; background: transparent;
+  font-family: var(--mono); font-size: 12px; padding: 6px 8px; min-width: 120px; width: 100%;
+}
+table.inv-table td.inv-host input { min-width: 170px; font-weight: 500; }
+table.inv-table td.inv-group select { min-width: 130px; }
+table.inv-table input:hover, table.inv-table select:hover { border-color: var(--border); }
+table.inv-table input:focus { border-color: var(--accent); background: var(--bg); outline: none; }
+table.inv-table input.dirty, table.inv-table select.dirty {
+  background: #33280d; border-color: #6b531a;
+}
+table.inv-table tr.new td { background: #122840; }
+table.inv-table tr.deleted input, table.inv-table tr.deleted select {
+  text-decoration: line-through; opacity: .45;
+}
+table.inv-table td.inv-act { width: 1%; padding: 0 6px; white-space: nowrap; }
+table.inv-table tbody tr:hover td { background: var(--panel-2); }
+table.inv-table tbody tr:hover td.inv-host { background: var(--panel-3); }
+/* Wie Ansible den Wert liest - dezent ueber die Schriftfarbe. Fuer die
+   Eingabefelder mit hoeherer Spezifitaet, sonst gewinnt die allgemeine
+   input-Regel. */
+.t-int, .t-float, table.inv-table input.t-int, table.inv-table input.t-float { color: #79b8ff; }
+.t-bool, table.inv-table input.t-bool { color: #d79bec; }
+.t-list, .t-dict, table.inv-table input.t-list, table.inv-table input.t-dict { color: #66d97a; }
+.t-null, table.inv-table input.t-null { color: var(--text-faint); }
+.inv-legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 8px 12px; border-top: 1px solid var(--border-soft); }

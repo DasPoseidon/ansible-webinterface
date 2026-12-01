@@ -14,6 +14,29 @@ from pydantic import BaseModel, Field
 from .auth import Principal
 from .deps import client_ip, get_services, require, websocket_principal
 from .runner import RunRequest, RunError
+from .files import AccessDenied, Conflict, FileError, sha256_text
+# Die Tabelle braucht ruamel.yaml. Fehlt es (Update gezogen, aber setup.sh
+# nicht erneut ausgefuehrt), soll nur sie ausfallen - nicht der ganze Dienst.
+try:
+    from .inventory_table import TableError, apply_changes, load_table
+    TABLE_IMPORT_ERROR = None
+except ImportError as _exc:                                 # pragma: no cover
+    TABLE_IMPORT_ERROR = str(_exc)
+
+    class TableError(Exception):
+        pass
+
+    def load_table(text):
+        raise TableError(_missing_dependency())
+
+    def apply_changes(text, changes):
+        raise TableError(_missing_dependency())
+
+
+def _missing_dependency() -> str:
+    return ("Fuer die Tabelle fehlt das Paket ruamel.yaml. Auf dem Controller im "
+            "Installationsverzeichnis './setup.sh --no-venv' ausfuehren und den Dienst "
+            "neu starten.")
 
 router = APIRouter(tags=["Laeufe"])
 
@@ -91,6 +114,76 @@ async def inventory(refresh: bool = False,
                     found: Principal = Depends(require("inventory.view"))) -> Dict[str, Any]:
     services = get_services()
     return await services.inventory.get(force=refresh)
+
+
+class TableBody(BaseModel):
+    sha256: str = Field(min_length=10, max_length=128)
+    changes: List[Dict[str, Any]] = Field(default_factory=list, max_length=5000)
+    message: str = Field(default="", max_length=500)
+
+
+def _inventory_text(services) -> str:
+    path = services.cfg.inventory
+    if not path.is_file():
+        raise TableError("Das Inventory ist keine einzelne Datei (%s) - die Tabelle "
+                         "funktioniert nur mit einer YAML-Datei." % path)
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise TableError("Inventory nicht lesbar: %s" % exc)
+
+
+@router.get("/api/inventory/table")
+async def inventory_table(found: Principal = Depends(require("inventory.view"))) -> Dict[str, Any]:
+    """Das Inventory als Tabelle: Hosts als Zeilen, Variablen als Spalten."""
+    services = get_services()
+    try:
+        text = _inventory_text(services)
+        table = load_table(text)
+    except TableError as exc:
+        return {"ok": False, "error": str(exc), "path": services.cfg.relative(services.cfg.inventory)}
+    table.update({"ok": True, "error": None, "sha256": sha256_text(text),
+                  "path": services.cfg.relative(services.cfg.inventory),
+                  "optional_host_var": services.cfg.optional_host_var})
+    return table
+
+
+@router.post("/api/inventory/table")
+async def save_inventory_table(body: TableBody, request: Request,
+                               found: Principal = Depends(require("files.write"))) -> Dict[str, Any]:
+    services = get_services()
+    try:
+        text = _inventory_text(services)
+    except TableError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if sha256_text(text) != body.sha256:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Das Inventory wurde zwischenzeitlich geaendert. Bitte neu "
+                                   "laden und die Aenderungen erneut eintragen.")
+    try:
+        new_text, summary = apply_changes(text, body.changes)
+    except TableError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    parts = ["%d %s" % (n, label) for key, label in (
+        ("changed", "geaendert"), ("added", "neu"), ("deleted", "geloescht"),
+        ("renamed", "umbenannt"), ("moved", "Gruppe gewechselt")) if (n := summary.get(key))]
+    message = body.message.strip() or "Inventory per Tabelle: " + (", ".join(parts) or "keine Aenderung")
+    rel = services.cfg.relative(services.cfg.inventory)
+    try:
+        result = await services.files.save_file(rel, new_text, user=found.name,
+                                                expected_sha=body.sha256, message=message)
+    except Conflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except (FileError, AccessDenied) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    result["summary"] = summary
+    if result.get("saved"):
+        services.inventory.invalidate()
+    services.audit.write(found.name, "inventory.tabelle", rel, ok=bool(result.get("saved")),
+                         detail={"aenderungen": summary,
+                                 "commit": (result.get("git") or {}).get("commit")},
+                         ip=client_ip(request))
+    return result
 
 
 @router.get("/api/inventory/resolve")

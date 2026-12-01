@@ -7,3 +7,5 @@ uvicorn[standard]==0.54.0
 python-multipart==0.0.34
 PyYAML==6.0.4
 croniter==7.0.0
+# Inventory-Tabelle: Zurueckschreiben mit Erhalt von Kommentaren
+ruamel.yaml==0.19.1

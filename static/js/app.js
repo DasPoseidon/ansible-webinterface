@@ -10,7 +10,8 @@
   const NAV = [
     { route: "runs", label: "Läufe", icon: "list", cap: "runs.view" },
     { route: "start", label: "Playbook starten", icon: "play", cap: "runs.start" },
-    { route: "editor", label: "Playbooks & Inventory", icon: "file", cap: "files.read" },
+    { route: "inventory", label: "Inventory", icon: "server", cap: "inventory.view" },
+    { route: "editor", label: "Playbooks & Texte", icon: "file", cap: "files.read" },
     { route: "files", label: "Dateien", icon: "folder", cap: "files.read" },
     { route: "cron", label: "Zeitplan (Cron)", icon: "clock", cap: "cron.view" },
     { route: "admin", label: "Verwaltung", icon: "settings", cap: "system.view" },

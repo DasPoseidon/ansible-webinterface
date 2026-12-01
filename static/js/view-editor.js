@@ -10,7 +10,7 @@
   }
 
   AW.views.editor = {
-    label: "Playbooks & Inventory", title: "Playbooks & Inventory", cap: "files.read",
+    label: "Playbooks & Texte", title: "Playbooks & Texte", cap: "files.read",
 
     async mount(container, route) {
       const params = route.params || {};
@@ -228,7 +228,7 @@
       AW.mount(container,
         h("div", { class: "page-head" },
           h("div", { class: "grow" },
-            h("h1", { text: "Playbooks & Inventory" }),
+            h("h1", { text: "Playbooks & Texte" }),
             h("div", { class: "sub", text:
               "Beim Speichern wird geprüft (YAML und Ansible-Syntax), eine Sicherungskopie " +
               "angelegt und ein Git-Commit erstellt." })),

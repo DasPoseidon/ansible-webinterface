@@ -300,7 +300,43 @@ der Übersicht steht der Host als „optional". **Nur die Unerreichbarkeit wird
 toleriert:** antwortet der Host, aber ein Task schlägt fehl, bleibt das ein
 Fehler. Der Name der Variable lässt sich über `run.optional_host_var` ändern.
 
-### Playbooks & Inventory
+### Inventory
+
+Das Inventory als Tabelle: eine Zeile pro Host, die Variablen der Hosts werden
+automatisch zu Spalten. Aus
+
+```yaml
+agenten:
+  hosts:
+    agent-07:
+      ansible_host: 192.0.2.7
+      netze: ['198.51.100.0/24']
+      kunde: 4711
+```
+
+wird eine Zeile `agent-07 | agenten | 192.0.2.7 | ['198.51.100.0/24'] | 4711`.
+Zellen ändern, Hosts hinzufügen, löschen, umbenennen oder in eine andere
+Gruppe schieben, Spalten ergänzen, umbenennen oder entfernen – gespeichert
+wird gesammelt mit einem Klick.
+
+* **Zellen enthalten YAML**, genau wie die Datei: `4711` ist eine Zahl,
+  `['a', 'b']` eine Liste, `true` ein Wahrheitswert. Die Schriftfarbe zeigt,
+  wie Ansible den Wert liest. War ein Wert ein Text (`"1.10"`), bleibt er beim
+  Ändern ein Text. Eine leere Zelle entfernt die Variable.
+* **Die Datei bleibt, wie sie ist.** Kommentare, Anführungszeichen,
+  Reihenfolge und Einrückung bleiben erhalten; es ändern sich nur die
+  bearbeiteten Zeilen.
+* **Geprüft wird doppelt.** Vor dem Schreiben wird mit Ansibles eigener
+  YAML-Lesart verglichen, dass sich genau das Gewollte ändert und sonst nichts
+  – YAML-Bibliotheken lesen etwa `yes` oder `0755` unterschiedlich. Danach
+  durchläuft die Datei denselben Weg wie im Texteditor: `ansible-inventory`,
+  Sicherungskopie, Git-Commit, Konflikterkennung.
+
+Gruppenvariablen und die Gruppenstruktur selbst bleiben dem Texteditor
+vorbehalten. INI-Inventories und Inventory-Verzeichnisse lassen sich nur als
+Text bearbeiten.
+
+### Playbooks & Texte
 
 Editor mit Syntaxhervorhebung für Playbooks, `inventory.yaml`, `group_vars`,
 `host_vars` und `ansible.cfg`. Beim Speichern passiert der Reihe nach:
