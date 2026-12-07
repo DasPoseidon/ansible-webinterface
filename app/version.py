@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-__version__ = "1.4.1"
+__version__ = "1.4.2"
 
 _cache: Optional[Dict[str, Any]] = None
 

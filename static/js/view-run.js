@@ -176,6 +176,12 @@
       const hostsHost = h("div", { class: "hosts" });
       const hostsCount = h("span", { class: "faint small" });
       const tasksHost = h("div", { class: "tasks" });
+      // Die Matrix wird waehrend eines Laufs mehrmals pro Sekunde neu gezeichnet.
+      // Der scrollende Rahmen muss dabei dasselbe Element bleiben - ein neues
+      // (oder kurz aus dem Dokument genommenes) beginnt wieder oben links.
+      const matrixWrap = h("div", { class: "matrix-wrap" });
+      const matrixKey = h("div", {});
+      const matrixLegend = h("div", {});
       const tasksWrap = h("div", { class: "list-scroll" }, tasksHost);
       const viewToggle = h("div", { class: "seg" },
         ...[["matrix", "Matrix"], ["liste", "Liste"]].map(([value, label]) =>
@@ -404,7 +410,9 @@
       function renderTasks() {
         if (taskView === "matrix") { renderMatrix(); return; }
         tasksWrap.className = "list-scroll";
-        AW.mount(tasksWrap, tasksHost);
+        if (tasksWrap.firstChild !== tasksHost || tasksWrap.childNodes.length !== 1) {
+          AW.mount(tasksWrap, tasksHost);
+        }
         const scroll = tasksWrap.scrollTop;
         AW.clear(tasksHost);
         if (!state.task_order.length) {
@@ -486,6 +494,12 @@
               : "Noch keine Schritte."));
           return;
         }
+        // Geruest nur einmal einhaengen, danach nur noch den Inhalt tauschen
+        if (tasksWrap.firstChild !== matrixWrap) {
+          AW.mount(tasksWrap, matrixWrap, matrixKey, matrixLegend);
+        }
+        const keepTop = matrixWrap.scrollTop;
+        const keepLeft = matrixWrap.scrollLeft;
         const tolerated = new Set((meta && meta.tolerated_hosts) || []);
 
         const headCells = [h("th", { class: "host-col", text: "Host" })];
@@ -533,12 +547,14 @@
           ...["m-ok", "m-changed", "m-failed", "m-ignored", "m-unreachable", "m-skipped", "m-none"]
             .map((cls) => h("span", {}, h("span", { class: "mark " + cls }), MARK_LABELS[cls])));
 
-        AW.mount(tasksWrap,
-          h("div", { class: "matrix-wrap" },
-            h("table", { class: "matrix" },
-              h("thead", {}, h("tr", {}, headCells)),
-              h("tbody", {}, rows))),
-          key, legend);
+        matrixWrap.replaceChildren(
+          h("table", { class: "matrix" },
+            h("thead", {}, h("tr", {}, headCells)),
+            h("tbody", {}, rows)));
+        matrixKey.replaceChildren(key);
+        matrixLegend.replaceChildren(legend);
+        matrixWrap.scrollTop = keepTop;
+        matrixWrap.scrollLeft = keepLeft;
       }
 
       function taskRow(task) {
