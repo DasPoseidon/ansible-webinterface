@@ -101,6 +101,8 @@ class RunRequest:
     user: str = "-"
     source: str = "web"
     label: str = ""
+    # Nur ausgewaehlte Schritte: {"sha256": <Stand des Playbooks>, "keep": [Schluessel]}
+    selection: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -347,6 +349,8 @@ class Run:
         self.error: Optional[str] = None
         self.planned: Optional[Dict[str, Any]] = None
         self.tolerated_hosts: List[str] = []
+        self.selection_info: Optional[Dict[str, Any]] = None
+        self.effective_playbook: Optional[str] = None
         self.cancel_requested = False
         self.state = RunState()
         self.log_tail: deque = deque(maxlen=LOG_TAIL_LINES)
@@ -374,6 +378,15 @@ class Run:
     @property
     def extra_vars_file(self) -> Path:
         return self.dir / "extra_vars.yaml"
+
+    def cleanup_temp(self) -> None:
+        """Entfernt die gefilterte Kopie des Playbooks wieder."""
+        if not self.effective_playbook:
+            return
+        try:
+            (self.cfg.ansible_dir / self.effective_playbook).unlink()
+        except OSError:
+            pass
 
     @property
     def duration(self) -> Optional[float]:
@@ -421,6 +434,7 @@ class Run:
             "argv": self.argv,
             "planned": self.planned,
             "host_count": len(self.state.hosts),
+            "selection": self.selection_info,
             "failed_hosts": [h for h in failed_hosts if h not in self.tolerated_hosts],
             "tolerated_hosts": list(self.tolerated_hosts),
             "counts": counts,
@@ -471,6 +485,7 @@ class Run:
         run.error = meta.get("error") or run.error
         run.log_lines = meta.get("log_lines") or 0
         run.tolerated_hosts = meta.get("tolerated_hosts") or []
+        run.selection_info = meta.get("selection")
         run.log_truncated = bool(meta.get("log_truncated"))
         run.loaded_from_disk = True
         return run
@@ -529,6 +544,11 @@ class RunManager:
 
     async def start(self) -> None:
         self.load_existing()
+        try:
+            from .selection import cleanup_stale
+            cleanup_stale(self.cfg.ansible_dir)
+        except Exception:                                   # pragma: no cover
+            pass
         for _ in range(self.cfg.max_concurrent):
             self._workers.append(asyncio.create_task(self._worker()))
         self._flusher = asyncio.create_task(self._flush_loop())
@@ -593,6 +613,8 @@ class RunManager:
                 raise RunError("Zusatzvariablen muessen ein Mapping (key: value) sein")
 
         run = Run(self.cfg, self.new_run_id(), request)
+        if request.selection:
+            self._prepare_selection(run, playbook)
         run.dir.mkdir(parents=True, exist_ok=True)
         run.event_file.touch()
         run.log_file.touch()
@@ -604,6 +626,40 @@ class RunManager:
         self._publish_run_update(run)
         self._prune()
         return run
+
+    def _prepare_selection(self, run: Run, playbook: Path) -> None:
+        # Erst hier laden: fehlt ruamel.yaml, faellt nur diese Funktion aus
+        try:
+            from .selection import SelectionError, filtered_playbook, temp_path, text_sha
+        except ImportError:
+            raise RunError("Fuer die Schrittauswahl fehlt das Paket ruamel.yaml - "
+                           "'./setup.sh --no-venv' ausfuehren und neu starten.")
+        selection = run.request.selection or {}
+        keep = selection.get("keep") or []
+        if not isinstance(keep, list):
+            raise RunError("Ungueltige Schrittauswahl")
+        try:
+            text = playbook.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise RunError("Playbook nicht lesbar: %s" % exc)
+        if selection.get("sha256") != text_sha(text):
+            raise RunError("Das Playbook wurde seit der Auswahl der Schritte geaendert. "
+                           "Bitte die Auswahl neu treffen.")
+        try:
+            filtered, summary = filtered_playbook(text, keep)
+        except SelectionError as exc:
+            raise RunError(str(exc))
+        target = temp_path(playbook, run.id)
+        header = ("# Temporaere Kopie von %s fuer Lauf %s - nur ausgewaehlte Schritte.\n"
+                  "# Wird nach dem Lauf automatisch geloescht.\n" % (playbook.name, run.id))
+        try:
+            target.write_text(header + filtered, encoding="utf-8")
+        except OSError as exc:
+            raise RunError("Die gefilterte Kopie konnte nicht angelegt werden: %s" % exc)
+        run.effective_playbook = str(target.relative_to(self.cfg.ansible_dir))
+        summary["kept"] = summary["kept"][:300]
+        summary["skipped"] = summary["skipped"][:300]
+        run.selection_info = summary
 
     def get(self, run_id: str) -> Optional[Run]:
         run = self.runs.get(run_id)
@@ -639,6 +695,7 @@ class RunManager:
         run.error = "Abgebrochen von %s" % by
         if run.status == QUEUED:
             run.status = CANCELLED
+            run.cleanup_temp()
             run.finished_at = time.time()
             run.write_meta()
             self._publish_run_update(run)
@@ -709,7 +766,8 @@ class RunManager:
 
     def _build_argv(self, run: Run) -> List[str]:
         req = run.request
-        argv = [self.cfg.ansible_playbook, "-i", str(self.cfg.inventory), req.playbook]
+        argv = [self.cfg.ansible_playbook, "-i", str(self.cfg.inventory),
+                run.effective_playbook or req.playbook]
         if req.limit.strip():
             argv += ["--limit", req.limit.strip()]
         if req.tags:
@@ -808,6 +866,12 @@ class RunManager:
             run.planned = parsed
 
     async def _execute(self, run: Run) -> None:
+        try:
+            await self._execute_inner(run)
+        finally:
+            run.cleanup_temp()
+
+    async def _execute_inner(self, run: Run) -> None:
         if run.cancel_requested:
             return
         run.status = RUNNING
@@ -828,6 +892,11 @@ class RunManager:
         except OSError:
             run._log_handle = None
 
+        if run.selection_info:
+            self._append_log(run, "", notice=(
+                "*** Nur ausgewaehlte Schritte: %d von %d - ausgefuehrt wird eine temporaere "
+                "Kopie von %s ***" % (run.selection_info["selected"], run.selection_info["total"],
+                                       run.request.playbook)))
         self._append_log(run, "", notice="$ cd %s && %s" % (self.cfg.ansible_dir, " ".join(run.argv)))
 
         try:

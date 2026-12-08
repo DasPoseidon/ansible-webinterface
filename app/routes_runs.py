@@ -53,6 +53,7 @@ class RunBody(BaseModel):
     forks: Optional[int] = Field(default=None, ge=1, le=500)
     source: str = Field(default="web", max_length=32)
     label: str = Field(default="", max_length=200)
+    selection: Optional[Dict[str, Any]] = None
 
 
 # -- Playbooks -------------------------------------------------------------
@@ -85,6 +86,28 @@ async def preview_playbook(playbook: str, limit: str = "", tags: str = "", skip_
         services.playbooks.list_hosts(playbook, limit=limit),
     )
     return {"tasks": tasks, "hosts": hosts}
+
+
+@router.get("/api/playbooks/outline")
+async def playbook_outline(playbook: str,
+                           found: Principal = Depends(require("runs.view"))) -> Dict[str, Any]:
+    """Die auswaehlbaren Schritte eines Playbooks."""
+    services = get_services()
+    try:
+        path = services.runs.resolve_playbook(playbook)
+        text = path.read_text(encoding="utf-8")
+    except (RunError, OSError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    try:
+        from .selection import SelectionError, outline
+    except ImportError:
+        return {"ok": False, "error": _missing_dependency()}
+    try:
+        data = outline(text)
+    except SelectionError as exc:
+        return {"ok": False, "error": str(exc)}
+    data["ok"] = True
+    return data
 
 
 @router.get("/api/playbooks/tags")
@@ -222,7 +245,8 @@ async def start_run(body: RunBody, request: Request,
     services.audit.write(found.name, "lauf.gestartet", run.request.playbook,
                          detail={"run_id": run.id, "limit": run.request.limit,
                                  "check": run.request.check, "tags": run.request.tags,
-                                 "quelle": run.request.source},
+                                 "quelle": run.request.source,
+                                 "auswahl": (run.selection_info or {}).get("selected")},
                          ip=client_ip(request))
     return {"id": run.id, "meta": run.meta()}
 

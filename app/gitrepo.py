@@ -155,8 +155,11 @@ class GitRepo:
                 continue
         if not relatives:
             return {"committed": False, "reason": "Keine Pfade im Repository"}
+        # Temporaere Dateien des Dienstes (.aw-*: Pruefkopien, Schrittauswahl)
+        # duerfen nie in einem Commit landen - auch nicht beim Sammelcommit.
+        exclude = [":(exclude,glob)**/.aw-*"]
         try:
-            await self._run(["add", "--all", "--"] + relatives, user=user)
+            await self._run(["add", "--all", "--"] + relatives + exclude, user=user)
             rc, out, _ = await self._run(["diff", "--cached", "--quiet", "--"] + relatives, check=False)
             if rc == 0 and not allow_empty:
                 return {"committed": False, "reason": "Inhalt unveraendert - kein Commit noetig"}

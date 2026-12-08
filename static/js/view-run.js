@@ -285,8 +285,19 @@
           request.forks ? "--forks " + request.forks : null,
           request.verbosity ? "-" + "v".repeat(request.verbosity) : null,
         ].filter(Boolean);
+        const sel = meta.selection;
         AW.mount(subNode,
           h("span", { class: "mono", text: bits.join("  ·  ") }),
+          sel ? h("details", { class: "sel-info small" },
+            h("summary", {}, h("span", { class: "badge tiny changed",
+              text: "nur ausgewählte Schritte: " + sel.selected + " von " + sel.total })),
+            h("div", { class: "fields-row mt" },
+              h("div", {}, h("div", { class: "tiny faint mb", text: "ausgeführt" }),
+                h("ul", { class: "small", style: { margin: "0", paddingLeft: "18px" } },
+                  ...(sel.kept || []).map((label) => h("li", { text: label })))),
+              h("div", {}, h("div", { class: "tiny faint mb", text: "weggelassen" }),
+                h("ul", { class: "small faint", style: { margin: "0", paddingLeft: "18px" } },
+                  ...(sel.skipped || []).map((label) => h("li", { text: label })))))) : null,
           h("div", { class: "tiny faint mt",
             text: "Lauf " + runId + " · ausgelöst von " + (request.user || "–") +
                   " (" + (AW.runsHelpers.SOURCE_LABELS[request.source] || request.source) + ")" +
@@ -727,6 +738,15 @@
 
       function repeatRun() {
         const request = meta.request || {};
+        try {
+          if (request.selection) {
+            sessionStorage.setItem("aw.repeatSelection", JSON.stringify({
+              playbook: request.playbook, sha256: request.selection.sha256,
+              keep: request.selection.keep || [] }));
+          } else {
+            sessionStorage.removeItem("aw.repeatSelection");
+          }
+        } catch (err) { /* ohne Speicher startet die Wiederholung mit allen Schritten */ }
         AW.go("start", {
           playbook: request.playbook || "", limit: request.limit || "",
           tags: (request.tags || []).join(","), skip_tags: (request.skip_tags || []).join(","),

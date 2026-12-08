@@ -17,6 +17,19 @@
       let availableTags = [];
       let mode = params.limit ? "custom" : "all";
       const selected = new Set();
+      // Schrittauswahl: Gliederung des Playbooks und die angehakten Schritte
+      let outline = null;
+      let outlineError = "";
+      let picked = new Set();
+      let pendingSelection = null;   // aus "Erneut starten" uebernommen
+      try {
+        const raw = sessionStorage.getItem("aw.repeatSelection");
+        if (raw) {
+          sessionStorage.removeItem("aw.repeatSelection");
+          const stash = JSON.parse(raw);
+          if (stash && stash.playbook === selectedPlaybook) pendingSelection = stash;
+        }
+      } catch (err) { /* ohne Speicher eben ohne Vorauswahl */ }
 
       /* -- Bausteine ---------------------------------------------------- */
 
@@ -27,6 +40,7 @@
       const resolvedNode = h("div", { class: "small mt" });
       const optionsHost = h("div", {});
       const previewHost = h("div", {});
+      const stepsHost = h("div", {});
       const startButton = h("button", { class: "primary", onclick: () => start() },
         icon("play"), "Starten");
       const pillHost = h("div", { class: "host-pills" });
@@ -131,7 +145,158 @@
         renderPlaybooks();
         renderOptions();
         loadTags();
+        loadOutline();
         refreshPreview();
+      }
+
+      /* -- Schrittauswahl ----------------------------------------------- */
+
+      function allKeys() {
+        const keys = [];
+        for (const play of (outline && outline.plays) || []) {
+          if (play.kind === "import") { keys.push(play.key); continue; }
+          for (const section of play.sections) for (const item of section.items) keys.push(item.key);
+        }
+        return keys;
+      }
+
+      function playKeys(play) {
+        if (play.kind === "import") return [play.key];
+        const keys = [];
+        for (const section of play.sections) for (const item of section.items) keys.push(item.key);
+        return keys;
+      }
+
+      function isPartial() {
+        return !!outline && picked.size < allKeys().length;
+      }
+
+      function updateStartLabel() {
+        const total = outline ? allKeys().length : 0;
+        AW.mount(startButton, icon("play"),
+          isPartial() ? "Starten (" + picked.size + " von " + total + " Schritten)" : "Starten");
+      }
+
+      async function loadOutline() {
+        outline = null; outlineError = ""; picked = new Set();
+        renderSteps(); updateStartLabel();
+        if (!selectedPlaybook) return;
+        const wanted = selectedPlaybook;
+        try {
+          const data = await API.get("/api/playbooks/outline?playbook=" + encodeURIComponent(wanted));
+          if (wanted !== selectedPlaybook) return;
+          if (!data.ok) { outlineError = data.error || "unbekannter Fehler"; renderSteps(); return; }
+          outline = data;
+          const keys = allKeys();
+          picked = new Set(keys);
+          if (pendingSelection && pendingSelection.playbook === wanted) {
+            if (pendingSelection.sha256 === data.sha256) {
+              picked = new Set((pendingSelection.keep || []).filter((key) => keys.includes(key)));
+              toast("Schrittauswahl des früheren Laufs übernommen", "info");
+            } else {
+              toast("Das Playbook wurde seit dem früheren Lauf geändert – es sind wieder alle " +
+                    "Schritte ausgewählt. Bitte die Auswahl prüfen.", "warn");
+            }
+            pendingSelection = null;
+          }
+        } catch (err) {
+          if (wanted !== selectedPlaybook) return;
+          outlineError = err.detail || String(err);
+        }
+        renderSteps();
+        updateStartLabel();
+      }
+
+      function stepCheckbox(key) {
+        return h("input", { type: "checkbox", checked: picked.has(key), style: { width: "auto" },
+          onchange: (event) => {
+            if (event.target.checked) picked.add(key); else picked.delete(key);
+            renderSteps(); updateStartLabel();
+          } });
+      }
+
+      const KIND_LABEL = { block: "Block", include: "Einbindung", role: "Rolle", task: "" };
+
+      function renderSteps() {
+        if (!selectedPlaybook) { AW.clear(stepsHost); return; }
+        if (outlineError) {
+          AW.mount(stepsHost, h("div", { class: "notice small", text:
+            "Die Schritte lassen sich nicht einzeln auswählen: " + outlineError }));
+          return;
+        }
+        if (!outline) { AW.mount(stepsHost, AW.spinner(true), " liest Schritte …"); return; }
+        const total = allKeys().length;
+        if (!total) {
+          AW.mount(stepsHost, h("div", { class: "faint small",
+            text: "Dieses Playbook hat keine einzeln auswählbaren Schritte." }));
+          return;
+        }
+        const scrollBox = stepsHost.querySelector(".steps-scroll");
+        const keepScroll = scrollBox ? scrollBox.scrollTop : 0;
+        const setAll = (on) => { picked = new Set(on ? allKeys() : []); renderSteps(); updateStartLabel(); };
+        const plays = outline.plays.map((play) => {
+          const keys = playKeys(play);
+          const count = keys.filter((key) => picked.has(key)).length;
+          const head = h("div", { class: "steps-play" },
+            play.kind === "import"
+              ? stepCheckbox(play.key)
+              : h("input", { type: "checkbox", style: { width: "auto" },
+                  checked: count === keys.length && keys.length > 0,
+                  disabled: !keys.length,
+                  onchange: (event) => {
+                    for (const key of keys) {
+                      if (event.target.checked) picked.add(key); else picked.delete(key);
+                    }
+                    renderSteps(); updateStartLabel();
+                  } }),
+            h("strong", { text: play.name }),
+            play.hosts ? h("span", { class: "faint mono tiny", text: play.hosts }) : null,
+            h("div", { class: "grow" }),
+            keys.length && play.kind !== "import"
+              ? h("span", { class: "tiny " + (count ? "faint" : "c-changed"),
+                  text: count ? count + "/" + keys.length : "wird übersprungen" })
+              : null);
+          if (play.kind !== "import") {
+            const cb = head.querySelector("input");
+            cb.indeterminate = count > 0 && count < keys.length;
+          }
+          const body = [];
+          for (const section of play.sections || []) {
+            if (play.sections.length > 1 || section.section !== "tasks") {
+              body.push(h("div", { class: "steps-section", text: section.label }));
+            }
+            for (const item of section.items) {
+              body.push(h("label", { class: "steps-item" + (picked.has(item.key) ? "" : " off") },
+                stepCheckbox(item.key),
+                KIND_LABEL[item.kind] ? h("span", { class: "badge tiny", text: KIND_LABEL[item.kind] }) : null,
+                h("span", { class: "grow", text: item.label }),
+                (item.tags || []).length
+                  ? h("span", { class: "faint tiny mono", text: "[" + item.tags.join(",") + "]" }) : null));
+            }
+          }
+          if (play.handlers) {
+            body.push(h("div", { class: "tiny faint steps-note",
+              text: play.handlers + " Handler – laufen wie gewohnt, wenn sie benachrichtigt werden." }));
+          }
+          return h("div", { class: "steps-block" }, head, ...body);
+        });
+        const partial = isPartial();
+        AW.mount(stepsHost,
+          h("div", { class: "btn-row mb small" },
+            h("span", { class: partial ? "c-changed" : "faint",
+              text: partial ? picked.size + " von " + total + " Schritten ausgewählt"
+                            : "Alle " + total + " Schritte ausgewählt" }),
+            h("div", { class: "grow" }),
+            h("button", { class: "small ghost", onclick: () => setAll(true) }, "alle"),
+            h("button", { class: "small ghost", onclick: () => setAll(false) }, "keine")),
+          h("div", { class: "steps-scroll" }, ...plays),
+          h("div", { class: "small faint mt", text:
+            "Rollen, Blöcke und eingebundene Dateien lassen sich nur als Ganzes wählen. " +
+            "Ein Play ohne ausgewählten Schritt wird komplett übersprungen. Achtung: Spätere " +
+            "Schritte verlassen sich oft auf Variablen oder Dateien aus früheren (register, " +
+            "set_fact) – die müssen dann mit ausgewählt sein." }));
+        const fresh = stepsHost.querySelector(".steps-scroll");
+        if (fresh) fresh.scrollTop = keepScroll;
       }
 
       async function loadTags() {
@@ -391,7 +556,9 @@
               h("strong", { text: tasks.task_count + " Schritte" }),
               h("span", { class: "faint", text: " in " + (tasks.plays || []).length + " Play(s)" }),
               hostList.length ? h("span", { class: "faint",
-                text: " · " + hostList.length + " betroffene Hosts" }) : null),
+                text: " · " + hostList.length + " betroffene Hosts" }) : null,
+              h("div", { class: "tiny faint", text:
+                "Laut Ansible, mit Tags und Zielen – ohne die Schrittauswahl oben." })),
             ...(tasks.plays || []).map((play) => h("details", { class: "box", open: (tasks.plays || []).length <= 2 },
               h("summary", {}, h("span", { text: play.name || "(ohne Namen)" }),
                 h("span", { class: "faint mono tiny", text: "  " + play.pattern }),
@@ -411,6 +578,8 @@
 
       async function start() {
         if (!selectedPlaybook) { toast("Bitte zuerst ein Playbook auswählen", "warn"); return; }
+        if (outline && !picked.size) { toast("Es ist kein Schritt ausgewählt", "warn"); return; }
+        const partial = isPartial();
         const body = {
           playbook: selectedPlaybook,
           limit: currentLimit(),
@@ -422,11 +591,17 @@
           verbosity: parseInt(verbositySelect.value, 10) || 0,
           forks: forksInput.value ? parseInt(forksInput.value, 10) : null,
         };
+        if (partial) {
+          // in Playbook-Reihenfolge, damit Protokoll und Anzeige stimmen
+          body.selection = { sha256: outline.sha256, keep: allKeys().filter((key) => picked.has(key)) };
+        }
         if (!body.check) {
           const limitText = body.limit || "alle passenden Hosts";
           const ok = await AW.confirmDialog({
             title: "Playbook wirklich ausführen?",
             body: selectedPlaybook + "\nZiel: " + limitText +
+                  (partial ? "\nNur ausgewählte Schritte: " + picked.size + " von " +
+                             allKeys().length : "") +
                   "\n\nDie Änderungen werden auf den Hosts tatsächlich durchgeführt.",
             confirmLabel: "Jetzt ausführen",
           });
@@ -467,6 +642,9 @@
               h("h2", { class: "mb" }, icon("settings", 14), " Optionen"),
               optionsHost),
             h("div", { class: "card", style: { marginTop: "16px" } },
+              h("h2", { class: "mb" }, icon("list", 14), " Schritte auswählen"),
+              stepsHost),
+            h("div", { class: "card", style: { marginTop: "16px" } },
               h("h2", { class: "mb" }, icon("list", 14), " Was passiert (Vorschau)"),
               previewHost))));
 
@@ -487,6 +665,7 @@
           renderTargets();
           renderOptions();
           loadTags();
+          loadOutline();
           updateLimit();
           refreshPreview();
           if (inventory && !inventory.ok) {

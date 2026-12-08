@@ -246,6 +246,37 @@ Die Vorschau zeigt vor dem Start, welche Schritte in welchem Play ausgeführt
 würden. Vor einem echten (also nicht als Probelauf markierten) Start wird
 nachgefragt.
 
+#### Nur bestimmte Schritte ausführen
+
+Unter **Schritte auswählen** steht jedes Play mit seinen Schritten zum
+Anhaken. Standardmäßig ist alles ausgewählt; sobald etwas abgewählt ist,
+zeigt der Start-Knopf „Starten (2 von 4 Schritten)“.
+
+So funktioniert es: Für den Lauf wird neben das Playbook eine gefilterte
+Kopie gelegt (`.aw-auswahl-<Lauf-ID>.yml`, im selben Ordner, damit relative
+Pfade, `playbook_dir`, `group_vars` usw. gleich bleiben). Ausgeführt wird
+diese Kopie, nach dem Lauf wird sie gelöscht – das Original bleibt
+unverändert. Die Kopie landet nie in einem Git-Commit; liegt nach einem
+Absturz noch eine herum, räumt der Dienst sie beim nächsten Start weg.
+
+* Auswählbar sind die Einträge in `pre_tasks`, `roles`, `tasks` und
+  `post_tasks` sowie `import_playbook`-Zeilen. Rollen, Blöcke und
+  eingebundene Dateien (`include_tasks`, `import_tasks`, …) zählen als ein
+  Schritt und laufen ganz oder gar nicht.
+* Handler bleiben erhalten und laufen wie gewohnt, wenn sie benachrichtigt
+  werden.
+* Ein Play, von dem kein Schritt ausgewählt ist, fällt komplett weg (auch
+  das Fakten-Sammeln).
+* Spätere Schritte brauchen oft Ergebnisse früherer (`register`,
+  `set_fact`) – die müssen dann mit ausgewählt sein.
+* Wurde das Playbook zwischen Auswahl und Start geändert, wird der Start
+  abgelehnt, damit nicht versehentlich andere Schritte laufen.
+* Die Laufansicht zeigt „nur ausgewählte Schritte: 2 von 4“ mit der Liste
+  der ausgeführten und weggelassenen Schritte. **Erneut starten** übernimmt
+  die Auswahl.
+* Geplante Läufe (Cron) führen immer das ganze Playbook aus; wer dort nur
+  Teile braucht, nimmt Tags.
+
 ### Live-Ansicht
 
 Der Kern. Während ein Playbook läuft:
