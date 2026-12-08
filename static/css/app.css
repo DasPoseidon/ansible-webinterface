@@ -659,3 +659,8 @@ table.inv-table button.inv-groups {
 table.inv-table button.inv-groups:hover { border-color: var(--border); background: transparent; }
 table.inv-table button.inv-groups.dirty { background: #33280d; border-color: #6b531a; }
 table.inv-table input.conflict { box-shadow: inset 3px 0 0 var(--changed); }
+
+/* -- Ziehen und Ablegen ------------------------------------------------ */
+[draggable="true"] { cursor: grab; }
+.dragging { opacity: .45; }
+.drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; background: #12284066 !important; }

@@ -26,6 +26,7 @@ class SaveBody(BaseModel):
     sha256: Optional[str] = None
     message: str = Field(default="", max_length=500)
     skip_validation: bool = False
+    create_only: bool = False
 
 
 class ValidateBody(BaseModel):
@@ -144,7 +145,8 @@ async def save_file(body: SaveBody, request: Request,
     try:
         result = await services.files.save_file(
             body.path, body.content, user=found.name, expected_sha=body.sha256,
-            message=body.message, skip_validation=body.skip_validation)
+            message=body.message, skip_validation=body.skip_validation,
+            create_only=body.create_only)
     except (FileError, AccessDenied, Conflict) as exc:
         raise _handle(exc)
     if result.get("saved"):

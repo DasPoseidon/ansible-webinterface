@@ -32,24 +32,63 @@
           const entries = group.entries.filter((entry) =>
             !needle || entry.path.toLowerCase().includes(needle));
           if (!entries.length) continue;
-          listHost.appendChild(h("div", { class: "play-head" },
+          const head = h("div", { class: "play-head" },
             icon(group.icon, 13), h("span", { text: group.label }),
             h("div", { class: "grow" }),
-            h("span", { class: "tiny faint", text: String(entries.length) })));
+            h("span", { class: "tiny faint", text: String(entries.length) }));
+          if (group.playbooks && canWrite) AW.makeDropTarget(head, group.dir, moveTo);
+          listHost.appendChild(head);
           for (const entry of entries) {
             shown += 1;
-            listHost.appendChild(h("button", {
+            const item = h("button", {
               class: "list-item" + (entry.path === currentPath ? " on" : ""),
               onclick: () => open(entry.path),
+              title: entry.playbook && canWrite ? "Zum Verschieben auf eine Ordnerüberschrift ziehen" : null,
             },
               h("div", { class: "grow" },
                 h("div", { class: "t", text: entry.label || entry.path }),
                 h("div", { class: "s", text: entry.hint || entry.path })),
               entry.badge ? h("span", { class: "badge tiny " + (entry.badgeKind || "plain"),
-                                        text: entry.badge }) : null));
+                                        text: entry.badge }) : null);
+            if (entry.playbook && canWrite) {
+              AW.makeDraggable(item, { path: entry.path, name: entry.path.split("/").pop(), type: "file" });
+            }
+            listHost.appendChild(item);
           }
         }
         if (!shown) listHost.appendChild(AW.emptyState("Keine Datei gefunden."));
+      }
+
+      const canWrite = AW.can("files.write");
+
+      async function moveTo(entry, dest) {
+        if (editor && editor.isDirty() && editor.path === entry.path) {
+          toast("Bitte zuerst speichern oder die Änderungen verwerfen", "warn");
+          return;
+        }
+        AW.moveDialog(entry, { initialDest: dest, onMoved: async (target) => {
+          const wasOpen = currentPath === entry.path;
+          await loadFiles();
+          loadGit();
+          if (wasOpen) {
+            currentPath = "";
+            await open(target);
+          }
+        } });
+      }
+
+      function moveCurrent() {
+        if (!currentPath) return;
+        moveTo({ path: currentPath, name: currentPath.split("/").pop(), type: "file" });
+      }
+
+      function newPlaybook() {
+        const dir = currentPath && currentPath.includes("/") ? currentPath.slice(0, currentPath.lastIndexOf("/")) : "";
+        AW.newFileDialog({ kind: "playbook", dir, onCreated: async (path) => {
+          await loadFiles();
+          loadGit();
+          await open(path);
+        } });
       }
 
       async function open(path) {
@@ -91,7 +130,7 @@
           .filter((name) => rootDirs.has(name)).map((name) => safeList(name)));
 
         const playbooks = (pbData.playbooks || []).map((item) => ({
-          path: item.path, label: item.path,
+          path: item.path, label: item.path, playbook: true,
           hint: item.valid ? (item.play_count + " Play(s) · " + item.task_count + " Schritte · " + item.name)
                            : (item.error || "fehlerhaft"),
           badge: item.valid ? null : "YAML-Fehler", badgeKind: "failed",
@@ -127,7 +166,8 @@
         const playbookGroups = Array.from(byDir.keys())
           .sort((a, b) => a === "" ? -1 : b === "" ? 1 : a.localeCompare(b))
           .map((dir) => ({ label: dir ? "Playbooks · " + dir : "Playbooks",
-                           icon: dir ? "folder" : "file", entries: byDir.get(dir) }));
+                           icon: dir ? "folder" : "file", entries: byDir.get(dir),
+                           dir, playbooks: true }));
 
         groups = [
           { label: "Inventory", icon: "server", entries: inventoryEntries },
@@ -233,6 +273,9 @@
               "Beim Speichern wird geprüft (YAML und Ansible-Syntax), eine Sicherungskopie " +
               "angelegt und ein Git-Commit erstellt." })),
           h("div", { class: "btn-row" },
+            canWrite ? h("button", { onclick: newPlaybook }, icon("plus"), "Neues Playbook") : null,
+            canWrite ? h("button", { onclick: moveCurrent, title: "Geöffnete Datei verschieben oder umbenennen" },
+              "Verschieben") : null,
             AW.can("runs.start") ? h("button", { onclick: () => {
               if (currentPath) AW.go("start", { playbook: currentPath });
               else AW.go("start");

@@ -378,6 +378,15 @@ sich bearbeiten (mit derselben Prüf- und Sicherungslogik), beliebige Dateien
 herunter- und hochladen (auch per Drag & Drop), Ordner als ZIP herunterladen,
 umbenennen, löschen und anlegen.
 
+**Neue Dateien** legt „Neue Datei" an, neue Playbooks „Neues Playbook" in
+**Playbooks & Texte** – wahlweise mit einer kleinen Vorlage. Eine vorhandene
+Datei wird dabei nie überschrieben.
+
+**Verschieben** geht auf drei Wegen: eine Zeile in **Dateien** auf einen Ordner
+(oder in der Pfadleiste oben) ziehen, ein Playbook in **Playbooks & Texte** auf
+eine Ordnerüberschrift ziehen, oder dort „Verschieben" für das geöffnete
+Playbook. Im Dialog lässt sich auch gleich ein neuer Zielordner anlegen.
+
 **Verschieben und Umbenennen** ziehen alles nach, was auf die Datei oder den
 Ordner verweist. Vor dem Ausführen zeigt eine Vorschau, was sich ändert:
 

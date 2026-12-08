@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import ConfigError, load_config
@@ -90,6 +92,11 @@ async def security_headers(request: Request, call_next):
         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+    elif request.url.path.startswith("/static/"):
+        # Immer beim Server nachfragen (kostet nur ein 304). Ohne diese Angabe
+        # duerfen Browser die Dateien nach eigenem Ermessen stundenlang
+        # weiterverwenden - auch nach einem Update.
+        response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
 
@@ -99,14 +106,42 @@ async def healthz() -> Dict[str, Any]:
     return {"ok": True}
 
 
+def _asset_token() -> str:
+    """Kennung des ausgelieferten Oberflaechenstands.
+
+    Haengt an jeder Skript- und Stil-Adresse. Nach einem Update aendert sie
+    sich, die Adressen sind dann neu - kein Browser und kein Proxy kann die
+    alte Fassung aus dem Zwischenspeicher liefern. Neben dem Commit fliesst
+    die juengste Aenderungszeit der Dateien ein, damit auch lokale
+    Aenderungen ohne Commit ankommen.
+    """
+    info = build_info()
+    newest = 0.0
+    for path in STATIC_DIR.rglob("*"):
+        try:
+            if path.is_file():
+                newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    raw = "%s-%s-%d" % (info.get("version"), info.get("commit_short") or "", int(newest))
+    return hashlib.sha256(raw.encode()).hexdigest()[:10]
+
+
+_INDEX_CACHE: Dict[str, Any] = {}
+
+
 @app.get("/")
 async def index():
     target = STATIC_DIR / "index.html"
     if not target.is_file():
         return JSONResponse({"detail": "Oberflaeche nicht gefunden (static/index.html fehlt)"},
                             status_code=500)
-    return FileResponse(str(target), media_type="text/html; charset=utf-8",
-                        headers={"Cache-Control": "no-cache"})
+    key = (target.stat().st_mtime, _asset_token())
+    if _INDEX_CACHE.get("key") != key:
+        html = target.read_text(encoding="utf-8")
+        html = re.sub(r'((?:src|href)="/static/[^"?]+)"', r'\1?v=%s"' % key[1], html)
+        _INDEX_CACHE.update({"key": key, "html": html})
+    return HTMLResponse(_INDEX_CACHE["html"], headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/favicon.ico")

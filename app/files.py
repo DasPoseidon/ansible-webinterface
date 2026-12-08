@@ -324,11 +324,17 @@ class FileService:
 
     async def save_file(self, relative: str, content: str, *, user: str,
                         expected_sha: Optional[str] = None, message: str = "",
-                        skip_validation: bool = False) -> Dict[str, Any]:
+                        skip_validation: bool = False,
+                        create_only: bool = False) -> Dict[str, Any]:
         path = self.resolve(relative, must_exist=False)
         if path.is_dir():
             raise FileError("Das ist ein Verzeichnis")
         existed = path.is_file()
+        if create_only and (existed or path.is_symlink()):
+            raise FileError("Es gibt dort schon eine Datei „%s“ - zum Aendern bitte oeffnen."
+                            % self.rel(path))
+        if create_only:
+            safe_component(path.name)
         if not existed and not path.parent.is_dir():
             raise FileError("Das Zielverzeichnis existiert nicht")
 

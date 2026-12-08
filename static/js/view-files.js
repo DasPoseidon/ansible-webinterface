@@ -37,14 +37,18 @@
 
       function renderBreadcrumb() {
         AW.clear(breadcrumb);
-        breadcrumb.appendChild(h("button", { title: "Ansible-Verzeichnis",
-          onclick: () => navigate("") }, icon("folder", 13), " /"));
+        const rootCrumb = h("button", { title: "Ansible-Verzeichnis",
+          onclick: () => navigate("") }, icon("folder", 13), " /");
+        if (canWrite) AW.makeDropTarget(rootCrumb, "", moveEntry);
+        breadcrumb.appendChild(rootCrumb);
         let accumulated = "";
         for (const part of (path || "").split("/").filter(Boolean)) {
           accumulated = accumulated ? accumulated + "/" + part : part;
           const target = accumulated;
           breadcrumb.appendChild(h("span", { class: "sep", text: "/" }));
-          breadcrumb.appendChild(h("button", { onclick: () => navigate(target), text: part }));
+          const crumb = h("button", { onclick: () => navigate(target), text: part });
+          if (canWrite) AW.makeDropTarget(crumb, target, moveEntry);
+          breadcrumb.appendChild(crumb);
         }
         if (path === dataDir && dataDir) {
           breadcrumb.appendChild(h("span", { class: "badge tiny plain",
@@ -67,9 +71,11 @@
         infoNode.textContent = listing.count + " Einträge · " + listing.absolute;
         const parent = listing.parent;
         if (parent !== null && parent !== undefined) {
-          tbody.appendChild(h("tr", { class: "clickable", onclick: () => navigate(parent) },
+          const up = h("tr", { class: "clickable", onclick: () => navigate(parent) },
             h("td", {}, h("span", { class: "file-icon dir" }, icon("folder", 15))),
-            h("td", { colspan: "5" }, h("span", { class: "muted", text: ".. (eine Ebene höher)" }))));
+            h("td", { colspan: "5" }, h("span", { class: "muted", text: ".. (eine Ebene höher)" })));
+          if (canWrite) AW.makeDropTarget(up, parent, moveEntry);
+          tbody.appendChild(up);
         }
         if (!listing.entries.length) {
           tbody.appendChild(h("tr", {}, h("td", { colspan: "6" },
@@ -108,13 +114,13 @@
           if (canWrite) {
             actions.appendChild(h("button", { class: "small ghost",
               title: "Verschieben oder umbenennen – Cron-Jobs und Verweise werden mit angepasst",
-              onclick: () => moveDialog(entry) }, "verschieben"));
+              onclick: () => moveEntry(entry) }, "verschieben"));
           }
           if (canDelete) {
             actions.appendChild(h("button", { class: "small ghost", title: "Löschen",
               onclick: () => remove(entry) }, icon("trash", 13)));
           }
-          tbody.appendChild(h("tr", { class: "file-row" },
+          const row = h("tr", { class: "file-row" },
             h("td", {}, h("span", { class: "file-icon" + (isDir ? " dir" : "") },
               icon(isDir ? "folder" : "file", 15))),
             nameCell,
@@ -122,7 +128,12 @@
             h("td", { class: "nowrap hide-xs", title: AW.fmtTime(entry.mtime),
                       text: AW.fmtTimeShort(entry.mtime) }),
             h("td", { class: "mono tiny faint hide-xs", text: entry.mode }),
-            h("td", {}, actions)));
+            h("td", {}, actions));
+          if (canWrite && !entry.outside) {
+            AW.makeDraggable(row, { path: entry.path, name: entry.name, type: entry.type });
+            if (isDir) AW.makeDropTarget(row, entry.path, moveEntry);
+          }
+          tbody.appendChild(row);
         }
       }
 
@@ -175,166 +186,8 @@
         });
       }
 
-      /* -- Verschieben / Umbenennen ----------------------------------- */
-
-      function renderPlan(plan) {
-        if (plan.blocked) {
-          return h("div", { class: "notice error small", text: plan.blocked });
-        }
-        const parts = [h("div", { class: "mono small mb" },
-          plan.source, h("span", { class: "faint", text: "  →  " }), plan.target,
-          plan.is_dir ? h("span", { class: "faint", text: "   (" + plan.moved_files + " Dateien)" }) : null)];
-        const adjust = [];
-        for (const c of plan.cron_changes) {
-          adjust.push(h("li", {}, h("strong", { text: "Cron-Job „" + c.name + "“: " }),
-            h("span", { class: "mono", text: c.old + " → " + c.new })));
-        }
-        for (const c of plan.import_changes) {
-          adjust.push(h("li", {}, h("strong", { text: c.file + ": " }),
-            h("span", { class: "mono", text: "import_playbook " + c.old + " → " + c.new })));
-        }
-        parts.push(adjust.length
-          ? h("div", { class: "notice ok small" },
-              h("strong", { text: "Wird automatisch mit angepasst:" }), h("ul", {}, adjust))
-          : h("div", { class: "notice small", text:
-              "Keine Cron-Jobs oder import_playbook-Verweise betroffen." }));
-        const check = [];
-        for (const raw of plan.unmanaged_cron) {
-          check.push(h("li", {}, "Eigene crontab-Zeile (wird nicht verändert): ",
-            h("span", { class: "mono tiny", text: raw })));
-        }
-        for (const warning of plan.warnings) check.push(h("li", { text: warning }));
-        if (check.length) {
-          parts.push(h("div", { class: "notice warn small" },
-            h("strong", { text: "Bitte selbst prüfen:" }), h("ul", {}, check)));
-        }
-        if (plan.moved_playbooks.length) {
-          parts.push(h("div", { class: "hint", text:
-            "Vor dem Abschluss werden alle betroffenen Playbooks mit --syntax-check geprüft. " +
-            "Schlägt das fehl, wird der Umzug vollständig zurückgenommen." }));
-        }
-        return h("div", {}, parts);
-      }
-
-      async function moveDialog(entry) {
-        const currentDir = parentOf(entry.path) || "";
-        const isDir = entry.type === "dir";
-        const select = h("select", {}, h("option", { text: "lädt …" }));
-        const nameInput = h("input", { type: "text", value: entry.name });
-        const preview = h("div", { class: "mt" }, AW.spinner(true));
-        const failuresBox = h("div", {});
-        let lastPlan = null;
-
-        const footer = { go: null, force: null };
-        const dialog = modal({
-          title: (isDir ? "Ordner" : "Datei") + " verschieben oder umbenennen",
-          width: "720px",
-          body: h("div", {},
-            h("div", { class: "fields-row" },
-              h("div", { class: "field", style: { flex: "2" } },
-                h("label", { text: "Zielordner" }), select),
-              h("div", { class: "field" }, h("label", { text: "Name" }), nameInput)),
-            preview, failuresBox),
-          buttons: [
-            { label: "Abbrechen", onClick: (close) => close() },
-            { label: "Verschieben", class: "primary", onClick: () => run(false) },
-          ],
-        });
-        footer.go = dialog.box.querySelector(".modal-foot button.primary");
-
-        async function refresh() {
-          AW.clear(failuresBox);
-          const dest = select.value;
-          const name = nameInput.value.trim();
-          if (dest === currentDir && name === entry.name) {
-            lastPlan = null;
-            AW.mount(preview, h("div", { class: "hint", text:
-              "Zielordner oder Name ändern, um die Auswirkungen zu sehen." }));
-            footer.go.disabled = true;
-            return;
-          }
-          AW.mount(preview, AW.spinner(true), " prüft Verweise …");
-          try {
-            const data = await API.post("/api/files/move",
-              { path: entry.path, dest, name, dry_run: true });
-            lastPlan = data.plan;
-            AW.mount(preview, renderPlan(lastPlan));
-            footer.go.disabled = !!lastPlan.blocked;
-          } catch (err) {
-            AW.mount(preview, h("div", { class: "notice error small", text: err.detail || String(err) }));
-            footer.go.disabled = true;
-          }
-        }
-
-        async function run(force) {
-          if (!lastPlan || lastPlan.blocked) return;
-          footer.go.disabled = true;
-          AW.mount(failuresBox, h("div", { class: "small mt" }, AW.spinner(true),
-            " verschiebt und prüft die Playbooks …"));
-          try {
-            const result = await API.post("/api/files/move", {
-              path: entry.path, dest: select.value, name: nameInput.value.trim(),
-              dry_run: false, force,
-            });
-            if (result.moved) {
-              dialog.close();
-              const bits = [];
-              if ((result.cron_changed || []).length) bits.push(result.cron_changed.length + " Cron-Job(s)");
-              const imports = ((result.plan || {}).import_changes || []).length;
-              if (imports) bits.push(imports + " Verweis(e)");
-              toast("Verschoben nach " + result.plan.target +
-                    (bits.length ? " – angepasst: " + bits.join(", ") : "") +
-                    (result.git && result.git.committed ? " (Commit " + result.git.commit + ")" : ""),
-                    result.forced ? "warn" : "ok", 8000);
-              if ((result.unresolved || []).length) {
-                toast("Nicht automatisch angepasst: " + result.unresolved.join("; "), "warn", 12000);
-              }
-              load();
-              return;
-            }
-            const failures = result.failures || [];
-            AW.mount(failuresBox, h("div", { class: "notice error small mt" },
-              h("strong", { text: result.error || "Verschieben nicht möglich" }),
-              failures.length ? h("div", {},
-                ...failures.map((f) => h("details", { class: "box mt" },
-                  h("summary", { text: f.playbook }),
-                  h("div", {}, h("pre", { class: "diff", text: f.output }))))) : null,
-              failures.length ? h("div", { class: "btn-row mt" },
-                h("button", { class: "small danger", onclick: async () => {
-                  const ok = await confirmDialog({
-                    title: "Trotzdem verschieben?",
-                    body: "Die genannten Playbooks laufen danach voraussichtlich nicht, bis " +
-                          "die Ursache behoben ist (meist fehlende Rollen oder Dateien neben " +
-                          "dem Playbook).",
-                    confirmLabel: "Trotzdem verschieben", danger: true,
-                  });
-                  if (ok) run(true);
-                } }, "Trotzdem verschieben")) : null));
-            footer.go.disabled = false;
-          } catch (err) {
-            AW.clear(failuresBox);
-            footer.go.disabled = false;
-            fail(err, "Verschieben fehlgeschlagen");
-          }
-        }
-
-        select.addEventListener("change", refresh);
-        nameInput.addEventListener("input", AW.debounce(refresh, 400));
-
-        try {
-          const data = await API.get("/api/files/dirs");
-          const blockedPrefix = isDir ? entry.path : null;
-          AW.clear(select);
-          for (const dir of data.dirs) {
-            if (blockedPrefix && (dir === blockedPrefix || dir.startsWith(blockedPrefix + "/"))) continue;
-            select.appendChild(h("option", { value: dir, selected: dir === currentDir,
-              text: dir ? "/" + dir : "/  (Ansible-Verzeichnis)" }));
-          }
-        } catch (err) {
-          AW.mount(preview, h("div", { class: "notice error small", text: err.detail || String(err) }));
-          return;
-        }
-        refresh();
+      function moveEntry(entry, dest) {
+        AW.moveDialog(entry, { initialDest: dest, onMoved: () => load() });
       }
 
       async function remove(entry) {
@@ -432,9 +285,12 @@
             h("h1", { text: "Dateien" }),
             h("div", { class: "sub", text:
               "Konfigurationen und Daten neben den Playbooks – ansehen, bearbeiten, " +
-              "herunter- und hochladen." })),
+              "herunter- und hochladen. Zum Verschieben eine Zeile auf einen Ordner ziehen." })),
           h("div", { class: "btn-row" },
             h("button", { onclick: () => load() }, icon("refresh"), "Aktualisieren"),
+            canWrite ? h("button", { onclick: () => AW.newFileDialog({ kind: "file", dir: path,
+              onCreated: (created) => { load(); edit({ path: created, name: created.split("/").pop() }); } }) },
+              icon("plus"), "Neue Datei") : null,
             canWrite ? h("button", { onclick: createDir }, icon("plus"), "Neuer Ordner") : null,
             canUpload ? h("button", { class: "primary", onclick: () => fileInput.click() },
               icon("upload"), "Hochladen") : null)),
