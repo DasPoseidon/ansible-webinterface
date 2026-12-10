@@ -674,3 +674,23 @@ table.inv-table input.conflict { box-shadow: inset 3px 0 0 var(--changed); }
 .steps-item { display: flex; align-items: center; gap: 8px; padding: 2px 0 2px 24px; font-size: 13px; cursor: pointer; }
 .steps-item.off > .grow { color: var(--text-faint, #888); text-decoration: line-through; }
 .steps-note { margin: 4px 0 0 24px; }
+
+/* Serie: mehrere Playbooks */
+.multi-mark { width: 20px; height: 20px; flex: none; border: 1px solid var(--border); border-radius: 50%; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; margin-right: 8px; color: var(--text-faint); }
+.multi-mark.on { background: var(--accent, #2f6fd6); border-color: var(--accent, #2f6fd6); color: #fff; font-weight: 600; }
+.series-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.series-list li { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border-soft); }
+.series-list li:last-child { border-bottom: 0; }
+.series-no { width: 20px; text-align: right; color: var(--text-faint); font-size: 12px; }
+.series-runs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.series-runs a { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; text-decoration: none; color: inherit; }
+.series-runs a.cur { border-color: var(--accent, #2f6fd6); background: var(--panel-3); }
+
+/* Hostschluessel */
+.kh-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.kh-table th { text-align: left; font-weight: 500; font-size: 11.5px; color: var(--text-faint); padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); }
+.kh-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+.kh-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 1px 0; }
+.kh-scroll { max-height: 55vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.kh-scroll.tall { max-height: 70vh; }
+.steps-hint { margin-top: 12px; }

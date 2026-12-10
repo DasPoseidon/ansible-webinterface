@@ -333,6 +333,18 @@
         const unnamed = changes.filter((c) => !c.name);
         if (unnamed.length) { toast("Neue Hosts brauchen einen Namen", "warn"); return; }
         saveButton.disabled = true;
+        // Fuer known_hosts: wie waren geloeschte und geaenderte Hosts bisher
+        // erreichbar? Das weiss nur das alte Inventory (Gruppenvariablen!).
+        const ADDRESS_VARS = ["ansible_host", "ansible_ssh_host", "ansible_port", "ansible_ssh_port", "ansible_connection"];
+        const byKey = new Map(data.rows.map((r) => [r.key, r]));
+        const touched = changes.filter((c) => c.key && (c.deleted || c.name !== byKey.get(c.key).name ||
+          Object.keys(c.set).some((col) => ADDRESS_VARS.includes(col)) ||
+          !sameGroups(c.groups, byKey.get(c.key).groups)));
+        const setupCandidates = changes.filter((c) => !c.deleted && (!c.key || touched.includes(c))).map((c) => c.name);
+        let before = null;
+        if (AW.can("knownhosts.write") && (touched.length || setupCandidates.length)) {
+          try { before = await API.get("/api/known-hosts"); } catch (err) { before = null; }
+        }
         AW.mount(statusHost, h("div", { class: "notice small" }, AW.spinner(true),
           " speichert – prüft mit ansible-inventory …"));
         try {
@@ -354,6 +366,7 @@
           toast("Inventory gespeichert: " + bits.join(", ") +
                 (result.git && result.git.committed ? " (Commit " + result.git.commit + ")" : ""), "ok", 7000);
           await load();
+          if (before && before.ok) await afterSave(before, touched.map((c) => byKey.get(c.key).name), setupCandidates);
         } catch (err) {
           if (err.status === 409) {
             AW.mount(statusHost, h("div", { class: "notice warn" },
@@ -365,6 +378,30 @@
           }
           updateButtons();
         }
+      }
+
+      // Nach dem Speichern: known_hosts nachziehen
+      async function afterSave(before, oldNames, newNames) {
+        const old = new Map(before.hosts.map((x) => [x.host, x]));
+        const targets = oldNames.map((name) => old.get(name)).filter(Boolean)
+          .filter((x) => x.ssh && !x.templated)
+          .map((x) => ({ host: x.host, address: x.address, port: x.port }));
+        if (targets.length) {
+          await AW.hostKeys.offerRemoval(targets, { path: before.path,
+            reason: "Gelöschte oder geänderte Hosts" });
+        }
+        if (!newNames.length) return;
+        let now;
+        try { now = await API.get("/api/known-hosts"); } catch (err) { return; }
+        if (!now.ok) return;
+        const missing = now.hosts.filter((x) => newNames.includes(x.host) && x.state === "missing").map((x) => x.host);
+        if (!missing.length) return;
+        AW.hostKeys.setupDialog(missing, {
+          title: missing.length === 1 ? "Neuer Host " + missing[0] + ": Schlüssel und Verbindung"
+                                      : missing.length + " neue/geänderte Hosts: Schlüssel und Verbindung",
+          intro: "Für diese Hosts steht noch kein SSH-Schlüssel in known_hosts. Abrufen, Fingerabdruck " +
+                 "prüfen, eintragen – danach wird die Verbindung getestet.",
+        });
       }
 
       async function load() {
@@ -394,7 +431,8 @@
             h("h1", { text: "Inventory" }),
             h("div", { class: "sub" }, "Hosts als Zeilen, ihre Variablen als Spalten. ",
               h("a", { href: "#", onclick: (e) => { e.preventDefault();
-                if (data) AW.go("editor", { path: data.path }); } }, "Als Text bearbeiten"))),
+                if (data) AW.go("editor", { path: data.path }); } }, "Als Text bearbeiten"),
+              " · ", h("a", { href: AW.linkTo("knownhosts") }, "Hostschlüssel"))),
           h("div", { class: "btn-row" },
             canWrite ? h("button", { onclick: addHost }, icon("plus"), "Host") : null,
             canWrite ? h("button", { onclick: addColumn }, icon("plus"), "Spalte") : null,

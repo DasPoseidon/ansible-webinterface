@@ -18,6 +18,7 @@ from .crontab import CrontabService
 from .files import FileService
 from .gitrepo import GitRepo
 from .inventory import InventoryService
+from .knownhosts import KnownHostsService
 from .playbooks import PlaybookService
 from .relocate import Relocator
 from .runner import RunManager
@@ -48,6 +49,7 @@ class Services:
         self.files = FileService(cfg, self.validator, self.git)
         self.cron = CrontabService(cfg)
         self.relocator = Relocator(cfg, self.files, self.playbooks, self.cron)
+        self.known_hosts = KnownHostsService(cfg, self.inventory)
         self.tls_info: Dict[str, Any] = {"enabled": cfg.tls_enabled}
 
     # -- Datei fuer den Cron-Client ---------------------------------------

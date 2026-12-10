@@ -165,6 +165,12 @@
       let dirty = false;
       let renderTimer = null;
       let finishedToastShown = false;
+      // Serie: die anderen Laeufe, die mit diesem zusammen gestartet wurden
+      const seriesHost = h("div", {});
+      let seriesRuns = [];
+      let seriesTimer = null;
+      let seriesFollow = true;
+      try { seriesFollow = sessionStorage.getItem("aw.seriesFollow") !== "0"; } catch (err) { /* egal */ }
 
       /* Kopfbereich */
       const titleNode = h("h1", { text: "Lauf " + runId });
@@ -358,9 +364,102 @@
               "Der Dienst wurde beendet, während das Playbook lief. Was Ansible bis dahin " +
               "gemacht hat, steht im Protokoll – der tatsächliche Zustand der Hosts ist offen." })));
         }
+        if (meta.status === "queued" && meta.request && meta.request.after) {
+          noticeHost.appendChild(h("div", { class: "notice small" },
+            "Wartet, bis der vorige Lauf der Serie fertig ist: ",
+            h("a", { href: AW.linkTo("run", { segments: [meta.request.after] }), text: meta.request.after })));
+        }
         for (const text of notices) {
           noticeHost.appendChild(h("div", { class: "notice warn small", text }));
         }
+      }
+
+      /* -- Serie -------------------------------------------------------- */
+
+      const SERIES_ICONS = { success: "✓", failed: "✗", error: "✗", cancelled: "–",
+                             interrupted: "!", running: "▶", queued: "…" };
+
+      async function loadSeries() {
+        const batch = meta && meta.request && meta.request.batch_id;
+        if (!batch) return;
+        try {
+          const data = await API.get("/api/runs?batch=" + encodeURIComponent(batch) + "&limit=100");
+          seriesRuns = (data.runs || []).slice().sort((a, b) =>
+            (a.request.batch_index || 0) - (b.request.batch_index || 0));
+        } catch (err) { return; }
+        renderSeries();
+        const anyActive = seriesRuns.some((r) => r.status === "running" || r.status === "queued");
+        clearTimeout(seriesTimer);
+        if (anyActive) seriesTimer = setTimeout(loadSeries, 3000);
+        // Mitlaufen: ist dieser Lauf fertig und der naechste gestartet, dorthin wechseln
+        const mineDone = meta.status !== "running" && meta.status !== "queued";
+        if (seriesFollow && mineDone && followArmed) {
+          const index = meta.request.batch_index || 0;
+          const next = seriesRuns.find((r) => (r.request.batch_index || 0) > index &&
+                                              (r.status === "running" || r.status === "queued"));
+          if (next && next.status === "running") {
+            followArmed = false;
+            toast("Weiter mit Lauf " + next.request.batch_index + " der Serie: " + next.request.playbook, "info");
+            AW.go("run", { segments: [next.id] });
+          }
+        }
+      }
+      // Nur weiterspringen, wenn man diesen Lauf aktiv verfolgt hat
+      let followArmed = false;
+
+      function renderSeries() {
+        const request = (meta && meta.request) || {};
+        if (!request.batch_id || !seriesRuns.length) { AW.clear(seriesHost); return; }
+        const active = seriesRuns.filter((r) => r.status === "running" || r.status === "queued");
+        const done = seriesRuns.filter((r) => r.status === "success").length;
+        const mode = request.batch_mode === "parallel" ? "gleichzeitig"
+          : "nacheinander" + (request.stop_on_failure ? ", Stopp bei Fehler" : "");
+        const followBox = h("input", { type: "checkbox", checked: seriesFollow, style: { width: "auto" },
+          onchange: (event) => {
+            seriesFollow = event.target.checked;
+            try { sessionStorage.setItem("aw.seriesFollow", seriesFollow ? "1" : "0"); } catch (err) { /* egal */ }
+          } });
+        AW.mount(seriesHost, h("div", { class: "card", style: { marginBottom: "16px" } },
+          h("div", { class: "btn-row" },
+            h("strong", { text: "Serie: Lauf " + request.batch_index + " von " + request.batch_total }),
+            h("span", { class: "small faint", text: mode + " · " + done + " erfolgreich" +
+                                                     (active.length ? " · " + active.length + " offen" : "") }),
+            h("div", { class: "grow" }),
+            request.batch_mode === "sequential" && active.length
+              ? h("label", { class: "small", style: { display: "inline-flex", gap: "6px", alignItems: "center" } },
+                  followBox, "automatisch zum nächsten Lauf") : null,
+            active.length && AW.can("runs.cancel")
+              ? h("button", { class: "small danger", onclick: cancelSeries }, icon("stop", 13), "Serie abbrechen")
+              : null,
+            !active.length && AW.can("runs.start")
+              ? h("button", { class: "small", onclick: () => AW.go("start", {
+                  playbooks: seriesRuns.map((r) => r.request.playbook).join("|"),
+                  limit: request.limit || "", check: request.check ? "1" : "", diff: request.diff ? "1" : "",
+                  forks: request.forks || "", verbosity: request.verbosity || "",
+                  batch_mode: request.batch_mode, stop: request.stop_on_failure ? "1" : "0" }) },
+                  icon("refresh", 13), "Serie erneut starten")
+              : null),
+          h("div", { class: "series-runs" }, ...seriesRuns.map((r) => h("a", {
+            class: (r.id === runId ? "cur " : "") + "st-" + r.status,
+            href: AW.linkTo("run", { segments: [r.id] }),
+            title: (AW.STATUS_LABELS[r.status] || r.status) + (r.error ? " – " + r.error : ""),
+          },
+            h("span", { class: "c-" + ({ success: "ok", failed: "failed", error: "failed",
+                                         cancelled: "skipped", running: "changed" }[r.status] || "skipped"),
+                        text: SERIES_ICONS[r.status] || "?" }),
+            h("span", { text: r.request.batch_index + ". " + r.request.playbook }))))));
+      }
+
+      async function cancelSeries() {
+        const ok = await AW.confirmDialog({ title: "Ganze Serie abbrechen?",
+          body: "Der laufende Lauf wird abgebrochen, alle wartenden werden nicht mehr gestartet.",
+          confirmLabel: "Serie abbrechen", danger: true });
+        if (!ok) return;
+        try {
+          await API.post("/api/runs/batch/" + encodeURIComponent(meta.request.batch_id) + "/cancel", {});
+          toast("Serie abgebrochen", "warn");
+          loadSeries();
+        } catch (err) { fail(err, "Abbruch nicht möglich"); }
       }
 
       /* -- Hostmatrix --------------------------------------------------- */
@@ -765,7 +864,7 @@
               badgeRow),
             titleNode, subNode),
           actions),
-        noticeHost, statsHost,
+        seriesHost, noticeHost, statsHost,
         h("div", { class: "card pad-0", style: { marginBottom: "16px" } },
           h("div", { class: "card-head" }, icon("server", 14), h("h2", { text: "Hosts" }),
             h("div", { class: "grow" }), hostsCount),
@@ -850,7 +949,12 @@
             return;
           }
           if (message.type === "status") {
+            const wasActive = meta && (meta.status === "running" || meta.status === "queued");
             meta = message.meta;
+            if (meta.request && meta.request.batch_id) {
+              if (wasActive && meta.status !== "running" && meta.status !== "queued") followArmed = true;
+              loadSeries();
+            }
             if (message.state) state = Object.assign(state, message.state);
             scheduleRender();
             if (!finishedToastShown && meta.status !== "running" && meta.status !== "queued") {
@@ -877,7 +981,11 @@
         }
       }, 1000);
 
-      return () => { if (socket) socket.close(); clearInterval(ticker); clearTimeout(renderTimer); };
+      loadSeries();
+      return () => {
+        if (socket) socket.close();
+        clearInterval(ticker); clearTimeout(renderTimer); clearTimeout(seriesTimer);
+      };
     },
   };
 })(window.AW);

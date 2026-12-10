@@ -56,6 +56,20 @@ class RunBody(BaseModel):
     selection: Optional[Dict[str, Any]] = None
 
 
+class BatchBody(BaseModel):
+    """Mehrere Playbooks mit denselben Zielen und Optionen."""
+    playbooks: List[str] = Field(min_length=1, max_length=50)
+    mode: str = Field(default="sequential", pattern="^(sequential|parallel)$")
+    stop_on_failure: bool = True
+    limit: str = Field(default="", max_length=4096)
+    check: bool = False
+    diff: bool = False
+    extra_vars: str = Field(default="", max_length=200_000)
+    verbosity: int = Field(default=0, ge=0, le=4)
+    forks: Optional[int] = Field(default=None, ge=1, le=500)
+    label: str = Field(default="", max_length=200)
+
+
 # -- Playbooks -------------------------------------------------------------
 
 
@@ -66,7 +80,8 @@ async def list_playbooks(refresh: bool = False,
     return {"playbooks": services.playbooks.discover(force=refresh),
             "ansible_dir": str(services.cfg.ansible_dir),
             "globs": services.cfg.discovery_cfg.get("playbook_globs") or [],
-            "excluded": services.cfg.discovery_cfg.get("exclude_dirs") or []}
+            "excluded": services.cfg.discovery_cfg.get("exclude_dirs") or [],
+            "max_concurrent": services.cfg.max_concurrent}
 
 
 @router.get("/api/playbooks/preview")
@@ -223,10 +238,11 @@ async def resolve_limit(limit: str = "",
 async def list_runs(limit: int = Query(default=100, ge=1, le=1000),
                     status_filter: Optional[str] = Query(default=None, alias="status"),
                     playbook: Optional[str] = None, source: Optional[str] = None,
+                    batch: Optional[str] = None,
                     found: Principal = Depends(require("runs.view"))) -> Dict[str, Any]:
     services = get_services()
     return {"runs": services.runs.list_runs(limit, status=status_filter,
-                                            playbook=playbook, source=source),
+                                            playbook=playbook, source=source, batch=batch),
             "active": len(services.runs.active_runs())}
 
 
@@ -249,6 +265,44 @@ async def start_run(body: RunBody, request: Request,
                                  "auswahl": (run.selection_info or {}).get("selected")},
                          ip=client_ip(request))
     return {"id": run.id, "meta": run.meta()}
+
+
+@router.post("/api/runs/batch", status_code=status.HTTP_201_CREATED)
+async def start_batch(body: BatchBody, request: Request,
+                      found: Principal = Depends(require("runs.start"))) -> Dict[str, Any]:
+    services = get_services()
+    if len(set(body.playbooks)) != len(body.playbooks):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Ein Playbook ist doppelt in der Liste")
+    source = "api" if found.kind == "token" else "web"
+    requests = [RunRequest(playbook=playbook, limit=body.limit, check=body.check, diff=body.diff,
+                           extra_vars=body.extra_vars, verbosity=body.verbosity, forks=body.forks,
+                           user=found.name, source=source, label=body.label)
+                for playbook in body.playbooks]
+    try:
+        runs = await services.runs.submit_batch(requests, body.mode, body.stop_on_failure)
+    except RunError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    services.audit.write(found.name, "serie.gestartet", ", ".join(r.request.playbook for r in runs),
+                         detail={"serie": runs[0].request.batch_id, "modus": body.mode,
+                                 "stopp_bei_fehler": body.stop_on_failure,
+                                 "laeufe": [r.id for r in runs], "limit": body.limit,
+                                 "check": body.check},
+                         ip=client_ip(request))
+    return {"batch_id": runs[0].request.batch_id,
+            "runs": [{"id": r.id, "playbook": r.request.playbook} for r in runs]}
+
+
+@router.post("/api/runs/batch/{batch_id}/cancel")
+async def cancel_batch(batch_id: str, request: Request,
+                       found: Principal = Depends(require("runs.cancel"))) -> Dict[str, Any]:
+    services = get_services()
+    if not services.runs.batch_runs(batch_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Serie nicht gefunden")
+    count = await services.runs.cancel_batch(batch_id, by=found.name)
+    services.audit.write(found.name, "serie.abgebrochen", batch_id,
+                         detail={"laeufe": count}, ip=client_ip(request))
+    return {"ok": True, "cancelled": count}
 
 
 @router.get("/api/runs/{run_id}")

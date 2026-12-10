@@ -95,6 +95,15 @@ DEFAULTS: Dict[str, Any] = {
     "ui": {
         "title": "Ansible Controller",
     },
+    "ssh": {
+        # known_hosts des Benutzers, unter dem der Dienst (und damit Ansible) laeuft
+        "known_hosts": "~/.ssh/known_hosts",
+        "keyscan": None,
+        "keyscan_timeout": 5,
+        "key_types": ["ed25519", "ecdsa", "rsa"],
+        # auto: wie die vorhandenen Eintraege (gehasht, wenn die meisten es sind)
+        "hash_hosts": "auto",
+    },
 }
 
 

@@ -22,6 +22,11 @@
       let outlineError = "";
       let picked = new Set();
       let pendingSelection = null;   // aus "Erneut starten" uebernommen
+      // Serie: mehrere Playbooks auf einmal
+      let multiMode = !!params.playbooks;
+      let multi = (params.playbooks || "").split("|").filter(Boolean);
+      let batchMode = params.batch_mode === "parallel" ? "parallel" : "sequential";
+      let stopOnFailure = params.stop !== "0";
       try {
         const raw = sessionStorage.getItem("aw.repeatSelection");
         if (raw) {
@@ -44,6 +49,10 @@
       const startButton = h("button", { class: "primary", onclick: () => start() },
         icon("play"), "Starten");
       const pillHost = h("div", { class: "host-pills" });
+      const modeSwitch = h("div", { class: "seg small" });
+      const seriesHost = h("div", {});
+      const seriesCard = h("div", { class: "card", style: { marginTop: "16px", display: "none" } },
+        h("h2", { class: "mb" }, icon("list", 14), " Serie"), seriesHost);
 
       const customLimit = h("input", { type: "text", value: params.limit || "",
         placeholder: "z. B. webservers:!web03.example.com",
@@ -108,12 +117,15 @@
           if (!open) continue;
           for (const item of items) {
           const fileName = item.path.slice(item.path.lastIndexOf("/") + 1);
+          const position = multi.indexOf(item.path);
           playbookList.appendChild(h("button", {
-            class: "list-item" + (item.path === selectedPlaybook ? " on" : ""),
+            class: "list-item" + ((multiMode ? position >= 0 : item.path === selectedPlaybook) ? " on" : ""),
             style: withHeads ? { paddingLeft: "22px" } : null,
             title: item.path,
-            onclick: () => selectPlaybook(item.path),
+            onclick: () => multiMode ? toggleMulti(item.path) : selectPlaybook(item.path),
           },
+            multiMode ? h("span", { class: "multi-mark" + (position >= 0 ? " on" : ""),
+                                    text: position >= 0 ? String(position + 1) : "" }) : null,
             h("div", { class: "grow" },
               h("div", { class: "t", text: fileName }),
               h("div", { class: "s", text: item.valid
@@ -138,6 +150,89 @@
             "discovery.playbook_globs ein passendes Muster ergänzen, etwa " +
             "\"*/*/*.yml\". Übersprungen werden die Ordner: " +
             (discovery.excluded || []).join(", ") + "." }));
+      }
+
+      /* -- Serie ------------------------------------------------------- */
+
+      function renderModeSwitch() {
+        AW.mount(modeSwitch,
+          h("button", { class: multiMode ? "" : "on", onclick: () => setMultiMode(false) }, "Eins"),
+          h("button", { class: multiMode ? "on" : "", title: "Mehrere Playbooks als Serie starten",
+                        onclick: () => setMultiMode(true) }, "Mehrere"));
+      }
+
+      function setMultiMode(on) {
+        if (on === multiMode) return;
+        multiMode = on;
+        if (on && !multi.length && selectedPlaybook) multi = [selectedPlaybook];
+        if (!on && multi.length) selectPlaybook(multi[0]);
+        renderAll();
+      }
+
+      function toggleMulti(path) {
+        const index = multi.indexOf(path);
+        if (index >= 0) multi.splice(index, 1); else multi.push(path);
+        renderAll();
+      }
+
+      function renderAll() {
+        renderModeSwitch();
+        renderPlaybooks();
+        renderSeries();
+        renderOptions();
+        renderSteps();
+        updateStartLabel();
+        updateLimit();
+        refreshPreview();
+      }
+
+      function renderSeries() {
+        seriesCard.style.display = multiMode ? "" : "none";
+        if (!multiMode) return;
+        const parallelMax = discovery.max_concurrent || 1;
+        const move = (index, delta) => {
+          const target = index + delta;
+          if (target < 0 || target >= multi.length) return;
+          [multi[index], multi[target]] = [multi[target], multi[index]];
+          renderAll();
+        };
+        const list = multi.length
+          ? h("ol", { class: "series-list" }, ...multi.map((path, index) => {
+              const info = playbooks.find((item) => item.path === path);
+              return h("li", {},
+                h("span", { class: "series-no", text: String(index + 1) }),
+                h("div", { class: "grow" },
+                  h("div", { class: "mono small", text: path }),
+                  info ? h("div", { class: "tiny faint", text: info.task_count + " Schritte · " + info.name }) : null),
+                h("button", { class: "small ghost icon", title: "nach oben", disabled: index === 0,
+                              onclick: () => move(index, -1) }, "↑"),
+                h("button", { class: "small ghost icon", title: "nach unten",
+                              disabled: index === multi.length - 1, onclick: () => move(index, 1) }, "↓"),
+                h("button", { class: "small ghost icon", title: "aus der Serie nehmen",
+                              onclick: () => toggleMulti(path) }, "×"));
+            }))
+          : h("div", { class: "faint small", text: "Links die Playbooks in der gewünschten Reihenfolge anklicken." });
+        const radio = (value, title, sub) => h("label", { class: "check" },
+          h("input", { type: "radio", name: "aw-batch-mode", checked: batchMode === value,
+                       onchange: () => { batchMode = value; renderSeries(); } }),
+          h("span", {}, h("span", { text: title }), h("span", { class: "lbl-sub", text: sub })));
+        AW.mount(seriesHost, list,
+          h("div", { class: "field mt" },
+            radio("sequential", "Nacheinander",
+                  "Das nächste Playbook startet erst, wenn das vorige fertig ist."),
+            batchMode === "sequential"
+              ? h("label", { class: "check", style: { marginLeft: "24px" } },
+                  h("input", { type: "checkbox", checked: stopOnFailure,
+                               onchange: (event) => { stopOnFailure = event.target.checked; } }),
+                  h("span", {}, h("span", { text: "Bei einem Fehler die restlichen nicht mehr starten" }),
+                    h("span", { class: "lbl-sub", text:
+                      "Als Fehler zählt alles außer „erfolgreich“ – auch ein Abbruch. Unerreichbare " +
+                      "optionale Hosts gelten weiter als erfolgreich." })))
+              : null,
+            radio("parallel", "Gleichzeitig",
+                  "Alle kommen sofort in die Warteschlange; es laufen höchstens " + parallelMax +
+                  " gleichzeitig (run.max_concurrent in der config.yaml)." +
+                  (parallelMax < 2 ? " Bei 1 laufen sie also trotzdem nacheinander." : ""))));
       }
 
       async function selectPlaybook(path) {
@@ -172,6 +267,12 @@
       }
 
       function updateStartLabel() {
+        if (multiMode) {
+          AW.mount(startButton, icon("play"), multi.length
+            ? "Serie starten (" + multi.length + " Playbook" + (multi.length === 1 ? "" : "s") + ")"
+            : "Serie starten");
+          return;
+        }
         const total = outline ? allKeys().length : 0;
         AW.mount(startButton, icon("play"),
           isPartial() ? "Starten (" + picked.size + " von " + total + " Schritten)" : "Starten");
@@ -218,6 +319,11 @@
       const KIND_LABEL = { block: "Block", include: "Einbindung", role: "Rolle", task: "" };
 
       function renderSteps() {
+        if (multiMode) {
+          AW.mount(stepsHost, h("div", { class: "faint small", text:
+            "Einzelne Schritte lassen sich nur auswählen, wenn ein einzelnes Playbook gestartet wird." }));
+          return;
+        }
         if (!selectedPlaybook) { AW.clear(stepsHost); return; }
         if (outlineError) {
           AW.mount(stepsHost, h("div", { class: "notice small", text:
@@ -290,7 +396,7 @@
             h("button", { class: "small ghost", onclick: () => setAll(true) }, "alle"),
             h("button", { class: "small ghost", onclick: () => setAll(false) }, "keine")),
           h("div", { class: "steps-scroll" }, ...plays),
-          h("div", { class: "small faint mt", text:
+          h("div", { class: "small faint steps-hint", text:
             "Rollen, Blöcke und eingebundene Dateien lassen sich nur als Ganzes wählen. " +
             "Ein Play ohne ausgewählten Schritt wird komplett übersprungen. Achtung: Spätere " +
             "Schritte verlassen sich oft auf Variablen oder Dateien aus früheren (register, " +
@@ -463,7 +569,7 @@
           startButton.disabled = true;
           return;
         }
-        startButton.disabled = !selectedPlaybook;
+        startButton.disabled = multiMode ? !multi.length : !selectedPlaybook;
         if (!limit) {
           AW.mount(resolvedNode, h("span", { class: "faint", text: "Kein --limit: alle passenden Hosts." }));
           return;
@@ -494,7 +600,12 @@
       function renderOptions() {
         const hasTags = availableTags.length > 0;
         AW.mount(optionsHost,
-          hasTags
+          multiMode
+            ? h("div", { class: "field" }, h("label", { text: "Gemeinsame Optionen" }),
+                h("div", { class: "hint", text:
+                  "Ziele und die Optionen unten gelten für alle Playbooks der Serie. Tags und die " +
+                  "Schrittauswahl gibt es nur beim Start eines einzelnen Playbooks." }))
+            : hasTags
             ? h("div", { class: "fields-row" },
                 h("div", { class: "field" }, h("label", { text: "Nur diese Tags (--tags)" }), tagsSelect,
                   h("div", { class: "hint", text: "Mehrfachauswahl mit Strg bzw. Cmd." })),
@@ -528,6 +639,16 @@
       /* -- Vorschau ----------------------------------------------------- */
 
       const refreshPreview = AW.debounce(async () => {
+        if (multiMode) {
+          const infos = multi.map((path) => playbooks.find((item) => item.path === path)).filter(Boolean);
+          AW.mount(previewHost, infos.length
+            ? h("div", { class: "small" },
+                h("strong", { text: infos.reduce((sum, item) => sum + (item.task_count || 0), 0) + " Schritte" }),
+                h("span", { class: "faint", text: " in " + infos.length + " Playbooks – die Einzelheiten " +
+                  "zeigt die Vorschau, wenn nur ein Playbook ausgewählt ist." }))
+            : h("div", { class: "faint small", text: "Noch kein Playbook in der Serie." }));
+          return;
+        }
         if (!selectedPlaybook) {
           AW.mount(previewHost, h("div", { class: "faint small",
             text: "Links ein Playbook auswählen." }));
@@ -576,7 +697,42 @@
 
       /* -- Starten ------------------------------------------------------ */
 
+      async function startSeries() {
+        if (!multi.length) { toast("Bitte mindestens ein Playbook anklicken", "warn"); return; }
+        const body = {
+          playbooks: multi.slice(),
+          mode: batchMode,
+          stop_on_failure: batchMode === "sequential" && stopOnFailure,
+          limit: currentLimit(),
+          check: checkBox.checked,
+          diff: diffBox.checked,
+          extra_vars: extraVars.value.trim(),
+          verbosity: parseInt(verbositySelect.value, 10) || 0,
+          forks: forksInput.value ? parseInt(forksInput.value, 10) : null,
+        };
+        const ok = await AW.confirmDialog({
+          title: (body.check ? "Probelauf-Serie" : "Serie") + " starten?",
+          body: multi.map((path, index) => (index + 1) + ". " + path).join("\n") +
+                "\n\nZiel: " + (body.limit || "alle passenden Hosts") +
+                "\nAblauf: " + (batchMode === "parallel" ? "gleichzeitig"
+                  : "nacheinander" + (body.stop_on_failure ? ", Stopp beim ersten Fehler" : ", auch nach Fehlern weiter")) +
+                (body.check ? "" : "\n\nDie Änderungen werden auf den Hosts tatsächlich durchgeführt."),
+          confirmLabel: "Serie starten",
+        });
+        if (!ok) return;
+        startButton.disabled = true;
+        try {
+          const result = await API.post("/api/runs/batch", body);
+          toast("Serie mit " + result.runs.length + " Läufen angelegt", "ok");
+          AW.go("run", { segments: [result.runs[0].id] });
+        } catch (err) {
+          startButton.disabled = false;
+          fail(err, "Start nicht möglich");
+        }
+      }
+
       async function start() {
+        if (multiMode) return startSeries();
         if (!selectedPlaybook) { toast("Bitte zuerst ein Playbook auswählen", "warn"); return; }
         if (outline && !picked.size) { toast("Es ist kein Schritt ausgewählt", "warn"); return; }
         const partial = isPartial();
@@ -631,9 +787,10 @@
           h("div", {},
             h("div", { class: "card pad-0" },
               h("div", { class: "card-head" }, icon("file", 14), h("h2", { text: "Playbook" }),
-                h("div", { class: "grow" })),
+                h("div", { class: "grow" }), modeSwitch),
               h("div", { class: "card-body" }, playbookSearch),
               playbookList),
+            seriesCard,
             h("div", { class: "card", style: { marginTop: "16px" } },
               h("h2", { class: "mb" }, icon("server", 14), " Ziele"),
               targetHost)),
@@ -661,7 +818,10 @@
             const preferred = playbooks.find((item) => /^site\.ya?ml$/i.test(item.path));
             selectedPlaybook = (preferred || playbooks[0]).path;
           }
+          multi = multi.filter((path) => playbooks.some((item) => item.path === path));
+          renderModeSwitch();
           renderPlaybooks();
+          renderSeries();
           renderTargets();
           renderOptions();
           loadTags();

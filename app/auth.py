@@ -47,6 +47,7 @@ CAPABILITIES: Dict[str, str] = {
     "files.delete": "editor",
     "git.read": "viewer",
     "git.write": "editor",
+    "knownhosts.write": "editor",
     "cron.view": "viewer",
     "cron.write": "admin",
     "users.manage": "admin",

@@ -277,6 +277,33 @@ Absturz noch eine herum, räumt der Dienst sie beim nächsten Start weg.
 * Geplante Läufe (Cron) führen immer das ganze Playbook aus; wer dort nur
   Teile braucht, nimmt Tags.
 
+#### Mehrere Playbooks auf einmal (Serie)
+
+In der Playbook-Liste oben rechts von **Eins** auf **Mehrere** umschalten und
+die Playbooks in der gewünschten Reihenfolge anklicken – die Nummern zeigen
+die Reihenfolge, in der Karte **Serie** lässt sie sich mit ↑/↓ ändern. Ziele
+und Optionen (Probelauf, `--diff`, Forks, Zusatzvariablen …) gelten für alle;
+Tags und die Schrittauswahl gibt es nur beim Start eines einzelnen Playbooks.
+
+* **Nacheinander:** Das nächste Playbook startet erst, wenn das vorige fertig
+  ist. Mit **Bei einem Fehler die restlichen nicht mehr starten** werden die
+  übrigen als „abgebrochen – übersprungen“ markiert, sobald einer nicht
+  erfolgreich endet (auch bei einem Abbruch). Unerreichbare optionale Hosts
+  zählen weiterhin als Erfolg.
+* **Gleichzeitig:** Alle kommen sofort in die Warteschlange; es laufen so
+  viele parallel, wie `run.max_concurrent` erlaubt (Vorgabe 1 – dann eben
+  doch nacheinander, aber ohne Stopp bei Fehlern).
+
+Alle Läufe einer Serie werden vor dem Start geprüft – ein Tippfehler im
+dritten Playbook verhindert, dass die ersten beiden schon loslaufen. Die
+Laufansicht zeigt oben die ganze Serie mit Status, springt auf Wunsch
+automatisch zum nächsten Lauf und bietet **Serie abbrechen** (laufenden
+abbrechen, wartende nicht mehr starten) sowie **Serie erneut starten**. Wird
+ein wartender Lauf einzeln abgebrochen, fällt nur er heraus; sein Nachfolger
+wartet dann auf den Lauf davor. In der Laufliste stehen sie als „Serie 2/3“.
+Nach einem Neustart des Dienstes laufen wartende Serienläufe nicht weiter
+(sie erscheinen als unterbrochen).
+
 ### Live-Ansicht
 
 Der Kern. Während ein Playbook läuft:
@@ -376,6 +403,48 @@ verbleibenden Eintrag um, damit Ansible weiterhin dasselbe sieht.
 Gruppenvariablen und die Gruppenstruktur selbst bleiben dem Texteditor
 vorbehalten. INI-Inventories und Inventory-Verzeichnisse lassen sich nur als
 Text bearbeiten.
+
+**known_hosts gleich mit:** Werden Hosts gelöscht, umbenannt oder bekommen
+sie eine andere Adresse, fragt die Seite nach dem Speichern, ob die alten
+Einträge aus `known_hosts` entfernt werden sollen. Für neue Hosts (und solche
+mit neuer Adresse) öffnet sich anschließend der Dialog zum Abrufen der
+Schlüssel mit Verbindungstest – siehe **Hostschlüssel**.
+
+### Hostschlüssel
+
+Pflegt die `known_hosts`-Datei des Benutzers, unter dem der Dienst und damit
+Ansible läuft (Vorgabe `~/.ssh/known_hosts`, also `/root/.ssh/known_hosts`).
+Jeder Inventory-Host steht mit der Adresse, unter der SSH ihn sucht:
+`ansible_host` (sonst der Inventory-Name), bei einem anderen Port als 22 in
+der Form `[adresse]:port`. Gehashte Einträge (`HashKnownHosts yes`) werden
+erkannt.
+
+* **Status:** bekannt, fehlt, kein SSH (`ansible_connection: local` u. ä.) oder
+  Vorlage (Adresse enthält Jinja und lässt sich nicht auswerten).
+* **Schlüssel abrufen** – einzeln, für die angehakten oder **alle fehlenden**:
+  `ssh-keyscan` holt die Schlüssel, angezeigt werden die Fingerabdrücke.
+  Erst nach Bestätigung wird eingetragen, danach testet `ansible -m ping`
+  die Verbindung (wer nur `editor` ist, aber nicht starten darf, bekommt nur
+  das Eintragen). Zum Vergleich auf dem Gerät:
+  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+* **Geänderter Schlüssel:** wird rot als GEÄNDERT mit altem und neuem
+  Fingerabdruck gezeigt und lässt sich nur nach ausdrücklicher Bestätigung
+  ersetzen. Normal nach Neuinstallation oder Gerätetausch – ohne erklärbaren
+  Grund ein Warnzeichen.
+* **Verbindung testen** ohne etwas einzutragen.
+* **Entfernen** – pro Host, und unter **Verwaist** alle Einträge, die zu keinem
+  Inventory-Host mehr passen (meist Geräte, die es nicht mehr gibt).
+  Adressen, die ein anderer Host noch nutzt, bleiben immer stehen.
+
+Vor jeder Änderung wird die Datei nach `state/backups/known_hosts/`
+gesichert (die letzten 30), geschrieben wird atomar mit den bisherigen
+Rechten. Neue Einträge werden gehasht, wenn die Datei überwiegend gehasht ist
+(`ssh.hash_hosts` in der `config.yaml`). Steht in der `ansible.cfg`
+`host_key_checking = False`, weist die Seite darauf hin: dann prüft Ansible
+die Schlüssel gar nicht.
+
+Nötig ist `ssh-keyscan` (Paket `openssh-client`, auf einem Ansible-Controller
+praktisch immer vorhanden).
 
 ### Playbooks & Texte
 
@@ -512,8 +581,8 @@ Datei bearbeiten – mit Prüfung und Sicherungskopie.
 | Rolle | Darf |
 |---|---|
 | `viewer` | alles ansehen: Läufe, Protokolle, Dateien, Inventory, Zeitplan |
-| `operator` | zusätzlich Playbooks starten und abbrechen |
-| `editor` | zusätzlich Dateien, Playbooks und Inventory ändern, hochladen, löschen, committen |
+| `operator` | zusätzlich Playbooks starten und abbrechen, Verbindungen testen |
+| `editor` | zusätzlich Dateien, Playbooks und Inventory ändern, hochladen, löschen, committen, Hostschlüssel pflegen |
 | `admin` | zusätzlich Cron-Jobs, Benutzer, Tokens und das Audit-Protokoll |
 
 Jede Aktion landet im Audit-Protokoll (`state/audit.ndjson`): wer, wann, was,
@@ -606,6 +675,8 @@ Alle Einstellungen stehen kommentiert in `config.example.yaml`. Die häufigsten:
 | `run.extra_env` | zusätzliche Umgebungsvariablen für jeden Lauf |
 | `files.max_upload_bytes` | Obergrenze für Uploads |
 | `git.enabled` / `git.push` | Git-Anbindung, automatisches Pushen |
+| `ssh.known_hosts` | welche known_hosts-Datei gepflegt wird |
+| `ssh.hash_hosts` | neue Einträge hashen: `auto`, `true`, `false` |
 
 Die `config.yaml` wird nur gelesen, nie zurückgeschrieben – Kommentare bleiben
 erhalten. Nach einer Änderung den Dienst neu starten.

@@ -37,6 +37,8 @@ INTERRUPTED = "interrupted"
 ERROR = "error"
 
 ACTIVE_STATES = (QUEUED, RUNNING)
+STATUS_WORDS = {"success": "Erfolg", "failed": "Fehler", "cancelled": "Abbruch",
+                "error": "einem Startfehler", "interrupted": "einer Unterbrechung"}
 LOG_TAIL_LINES = 1000
 MAX_TRACKED_TASKS = 4000
 
@@ -103,6 +105,13 @@ class RunRequest:
     label: str = ""
     # Nur ausgewaehlte Schritte: {"sha256": <Stand des Playbooks>, "keep": [Schluessel]}
     selection: Optional[Dict[str, Any]] = None
+    # Serie: mehrere Playbooks auf einmal gestartet
+    batch_id: str = ""
+    batch_index: int = 0           # 1-basiert
+    batch_total: int = 0
+    batch_mode: str = ""           # "sequential" oder "parallel"
+    stop_on_failure: bool = False
+    after: str = ""                # Lauf, auf dessen Ende gewartet wird
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -600,10 +609,9 @@ class RunManager:
             raise RunError("Playbooks muessen auf .yml oder .yaml enden")
         return resolved
 
-    async def submit(self, request: RunRequest) -> Run:
+    def _check_request(self, request: RunRequest) -> Path:
         playbook = self.resolve_playbook(request.playbook)
         request.playbook = str(playbook.relative_to(self.cfg.ansible_dir))
-
         if request.extra_vars.strip():
             try:
                 parsed = yaml.safe_load(request.extra_vars)
@@ -611,8 +619,63 @@ class RunManager:
                 raise RunError("Zusatzvariablen sind kein gueltiges YAML/JSON: %s" % exc)
             if parsed is not None and not isinstance(parsed, dict):
                 raise RunError("Zusatzvariablen muessen ein Mapping (key: value) sein")
+        return playbook
 
-        run = Run(self.cfg, self.new_run_id(), request)
+    async def submit(self, request: RunRequest) -> Run:
+        playbook = self._check_request(request)
+        return await self._create(request, playbook, enqueue=True)
+
+    async def submit_batch(self, requests: List[RunRequest], mode: str,
+                           stop_on_failure: bool) -> List[Run]:
+        """Mehrere Playbooks auf einmal: nacheinander oder gemeinsam eingereiht.
+
+        Erst werden alle Auftraege geprueft - ein Tippfehler im dritten
+        Playbook soll nicht dazu fuehren, dass die ersten beiden schon laufen.
+        """
+        if mode not in ("sequential", "parallel"):
+            raise RunError("Unbekannte Betriebsart: %s" % mode)
+        if not requests:
+            raise RunError("Kein Playbook ausgewaehlt")
+        playbooks = [self._check_request(request) for request in requests]
+        batch_id = "s" + uuid.uuid4().hex[:8]
+        runs: List[Run] = []
+        previous: Optional[Run] = None
+        for index, (request, playbook) in enumerate(zip(requests, playbooks), start=1):
+            request.batch_id = batch_id
+            request.batch_index = index
+            request.batch_total = len(requests)
+            request.batch_mode = mode
+            request.stop_on_failure = bool(stop_on_failure) and mode == "sequential"
+            sequential_wait = mode == "sequential" and previous is not None
+            if sequential_wait:
+                request.after = previous.id
+            run = await self._create(request, playbook, enqueue=not sequential_wait)
+            runs.append(run)
+            previous = run
+        return runs
+
+    def batch_runs(self, batch_id: str) -> List[Run]:
+        found = [r for r in self.runs.values() if batch_id and r.request.batch_id == batch_id]
+        return sorted(found, key=lambda r: r.request.batch_index)
+
+    async def cancel_batch(self, batch_id: str, by: str = "-") -> int:
+        runs = self.batch_runs(batch_id)
+        # Erst die wartenden, damit beim Abbruch des laufenden nichts nachrutscht
+        waiting = [r for r in runs if r.status == QUEUED]
+        running = [r for r in runs if r.status == RUNNING]
+        for run in waiting:
+            self._mark_cancelled(run, "Serie abgebrochen von %s" % by)
+        for run in running:
+            await self.cancel(run.id, by=by)
+        return len(waiting) + len(running)
+
+    async def _create(self, request: RunRequest, playbook: Path, enqueue: bool) -> Run:
+        # Die Laufnummer muss eindeutig sein, auch wenn eine Serie viele
+        # Laeufe in derselben Sekunde anlegt.
+        run_id = self.new_run_id()
+        while run_id in self.runs:
+            run_id = self.new_run_id()
+        run = Run(self.cfg, run_id, request)
         if request.selection:
             self._prepare_selection(run, playbook)
         run.dir.mkdir(parents=True, exist_ok=True)
@@ -622,7 +685,8 @@ class RunManager:
             run.extra_vars_file.write_text(request.extra_vars, encoding="utf-8")
         run.write_meta()
         self.runs[run.id] = run
-        await self._queue.put(run.id)
+        if enqueue:
+            await self._queue.put(run.id)
         self._publish_run_update(run)
         self._prune()
         return run
@@ -669,7 +733,8 @@ class RunManager:
         return run
 
     def list_runs(self, limit: int = 100, *, status: Optional[str] = None,
-                  playbook: Optional[str] = None, source: Optional[str] = None) -> List[Dict[str, Any]]:
+                  playbook: Optional[str] = None, source: Optional[str] = None,
+                  batch: Optional[str] = None) -> List[Dict[str, Any]]:
         items = sorted(self.runs.values(), key=lambda r: r.created_at, reverse=True)
         out: List[Dict[str, Any]] = []
         for run in items:
@@ -678,6 +743,8 @@ class RunManager:
             if playbook and run.request.playbook != playbook:
                 continue
             if source and run.request.source != source:
+                continue
+            if batch and run.request.batch_id != batch:
                 continue
             out.append(run.meta())
             if len(out) >= limit:
@@ -691,18 +758,59 @@ class RunManager:
         run = self.runs.get(run_id)
         if run is None or not run.is_active:
             return False
+        if run.status == QUEUED:
+            # Ein wartender Lauf wird aus seiner Serie herausgenommen: sein
+            # Nachfolger wartet dann auf den Vorgaenger dieses Laufs.
+            self._mark_cancelled(run, "Abgebrochen von %s" % by)
+            predecessor = self.runs.get(run.request.after) if run.request.after else None
+            for follower in self._followers(run):
+                if predecessor is not None and predecessor.is_active:
+                    follower.request.after = predecessor.id
+                    follower.write_meta()
+                    self._publish_run_update(follower)
+                else:
+                    await self._release(follower, run, removed=True)
+            return True
         run.cancel_requested = True
         run.error = "Abgebrochen von %s" % by
-        if run.status == QUEUED:
-            run.status = CANCELLED
-            run.cleanup_temp()
-            run.finished_at = time.time()
-            run.write_meta()
-            self._publish_run_update(run)
-            self._publish(run, {"type": "status", "meta": run.meta()})
-            return True
         await self._terminate(run)
         return True
+
+    def _mark_cancelled(self, run: Run, reason: str) -> None:
+        run.cancel_requested = True
+        run.status = CANCELLED
+        run.error = reason
+        run.cleanup_temp()
+        run.finished_at = time.time()
+        run.write_meta()
+        self._publish_run_update(run)
+        self._publish(run, {"type": "status", "meta": run.meta()})
+
+    def _followers(self, run: Run) -> List[Run]:
+        return [r for r in self.runs.values()
+                if r.status == QUEUED and r.request.after == run.id]
+
+    async def _release(self, follower: Run, finished: Run, removed: bool = False,
+                       cause: Optional[Run] = None) -> None:
+        """Entscheidet, ob der naechste Lauf einer Serie starten darf."""
+        follower.request.after = ""
+        if (not removed and follower.request.stop_on_failure
+                and finished.status != SUCCESS):
+            origin = cause or finished
+            self._mark_cancelled(follower, "Uebersprungen: die Serie wurde angehalten, weil %s "
+                                           "(Lauf %d) mit %s endete." % (
+                                               origin.request.playbook, origin.request.batch_index,
+                                               STATUS_WORDS.get(origin.status, origin.status)))
+            for next_one in self._followers(follower):
+                await self._release(next_one, follower, cause=origin)
+            return
+        follower.write_meta()
+        self._publish_run_update(follower)
+        await self._queue.put(follower.id)
+
+    async def _advance_batch(self, run: Run) -> None:
+        for follower in self._followers(run):
+            await self._release(follower, run)
 
     # -- Interna ----------------------------------------------------------
 
@@ -751,7 +859,10 @@ class RunManager:
             try:
                 if run is None or run.status != QUEUED:
                     continue
-                await self._execute(run)
+                try:
+                    await self._execute(run)
+                finally:
+                    await self._advance_batch(run)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:                      # pragma: no cover

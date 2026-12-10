@@ -41,6 +41,7 @@
           text: [request.limit ? "--limit " + request.limit : "ganzes Inventory",
                  request.check ? "Probelauf" : null,
                  (request.tags || []).length ? "Tags: " + request.tags.join(",") : null,
+                 request.batch_id ? "Serie " + request.batch_index + "/" + request.batch_total : null,
                  request.label || null].filter(Boolean).join("  ·  ") })),
       h("td", { class: "nowrap hide-xs", title: AW.fmtTime(meta.created_at) },
         h("div", { text: AW.fmtTimeShort(meta.created_at) }),

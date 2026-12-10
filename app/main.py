@@ -18,7 +18,8 @@ from .config import ConfigError, load_config
 from .deps import Services, get_services, set_services
 from .tls import ensure_certificate
 from .version import build_info, short_label
-from . import routes_admin, routes_auth, routes_cron, routes_files, routes_runs
+from . import (routes_admin, routes_auth, routes_cron, routes_files, routes_knownhosts,
+               routes_runs)
 
 logger = logging.getLogger("ansible-web")
 
@@ -73,6 +74,7 @@ app.include_router(routes_admin.router)
 app.include_router(routes_runs.router)
 app.include_router(routes_files.router)
 app.include_router(routes_cron.router)
+app.include_router(routes_knownhosts.router)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 if STATIC_DIR.is_dir():

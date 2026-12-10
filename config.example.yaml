@@ -186,3 +186,17 @@ cron:
 ui:
   # Steht in der Kopfzeile und im Browser-Titel.
   title: "Ansible Controller"
+
+ssh:
+  # known_hosts-Datei, die unter "Hostschluessel" gepflegt wird. Gemeint ist
+  # die des Benutzers, unter dem der Dienst und damit Ansible laeuft.
+  known_hosts: ~/.ssh/known_hosts
+
+  # ssh-keyscan; null = aus dem PATH.
+  keyscan: null
+  keyscan_timeout: 5
+  key_types: [ed25519, ecdsa, rsa]
+
+  # Neue Eintraege hashen (wie HashKnownHosts yes)?
+  # auto = so wie die Mehrheit der vorhandenen Eintraege.
+  hash_hosts: auto
